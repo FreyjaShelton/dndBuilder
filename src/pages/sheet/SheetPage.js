@@ -7,6 +7,7 @@ import { useCharacter } from '../../context/CharacterContext';
 import { rollD20, rollExpression, describeD20 } from './dice';
 import { defaultPlay, loadSaved, persist } from './storage';
 import { derive, hitDiceLeftByDie } from './derive';
+import { applyExhaustion, clampExhaustion, EXHAUSTION_EFFECTS, exhaustionAfterLongRest, exhaustionRollMode, rollKindOf } from './exhaustion';
 import { getClassViews } from '../../utils/multiclass';
 import { withEquipFlags } from './inventory';
 import { viewCharacter } from './sheetSync';
@@ -15,6 +16,11 @@ import { getAttunedNames, getCustomGear } from '../../utils/equipment';
 import { itemSpellKey } from '../../utils/itemSpells';
 import { abilityMaxUses, abilityUsesKey, itemMaxCharges, itemSpellStats, rechargeOnRest, rollAbilityDice } from './itemCharges';
 import { resetTraitUses, traitUsesKey } from '../../utils/originFeatures';
+import { getSheetActions } from '../../utils/featureActions';
+import { SORCERY_KEY, applyCreatedSlots, convertSlot, createSlot, itemSorceryCost, sorceryPointsMax } from '../../utils/classResources';
+import { describeLongRest, describeShortRest, hitDiceToSpend } from './restSummary';
+import RestDialog from './RestDialog';
+import HitDiceSpender from './HitDiceSpender';
 import HeaderPanel from './HeaderPanel';
 import AbilityPanels, { RollModeToggle } from './AbilityPanels';
 import ActionsTab from './ActionsTab';
@@ -29,12 +35,15 @@ import useSpellDetails from '../../utils/useSpellDetails';
 const TABS = ['Actions', 'Spells', 'Inventory', 'Features', 'Notes'];
 
 export default function SheetPage() {
-	const { character, characterId, playRevision, importCharacter, syncFromSheet } = useCharacter();
+	const { character, characterId, playRevision, importCharacter, syncFromSheet, updateInfo } = useCharacter();
 	const [play, setPlayState] = React.useState(null);
 	// which character (and revision of it) `play` belongs to, so a stale play state is never saved onto another character
 	const [playKey, setPlayKey] = React.useState(null);
 	const [log, setLog] = React.useState([]);
 	const [tabName, setTabName] = React.useState(null);
+	// the rest being confirmed ('short', 'long' or null), and how many hit dice to spend in a short rest
+	const [confirmingRest, setConfirmingRest] = React.useState(null);
+	const [hitDiceToSpendCount, setHitDiceToSpendCount] = React.useState(0);
 	const isMobile = useMediaQuery(useTheme().breakpoints.down('md'));
 	const tabNames = isMobile ? ['Stats', ...TABS] : TABS;
 	const activeTab = tabName && tabNames.includes(tabName) ? tabName : tabNames[0];
@@ -56,6 +65,11 @@ export default function SheetPage() {
 		// the sheet state belongs to the build it was recorded against; compare with the saved build, not the in-memory one
 		const same = saved?.play && saved.playBase === JSON.stringify(saved.character);
 		const loaded = same ? { ...defaultPlay(character), ...saved.play } : defaultPlay(character);
+		// exhaustion used to be a plain condition; it is a level now
+		if ((loaded.conditions || []).includes('Exhaustion')) {
+			loaded.conditions = loaded.conditions.filter((c) => c !== 'Exhaustion');
+			loaded.exhaustion = Math.max(1, clampExhaustion(loaded.exhaustion));
+		}
 		// sheets saved before equipping existed get equipped flags from the builder's selection
 		setPlayState({ ...loaded, items: withEquipFlags(character, loaded.items) });
 		setPlayKey(currentKey);
@@ -77,7 +91,12 @@ export default function SheetPage() {
 		() => viewCharacter(character, { prepared: preparedOnSheet, preparedMore: preparedMoreOnSheet, attuned: attunedOnSheet }),
 		[character, preparedOnSheet, preparedMoreOnSheet, attunedOnSheet],
 	);
-	const d = React.useMemo(() => derive(view, items), [view, items, spellDetails]); // eslint-disable-line react-hooks/exhaustive-deps
+	const baseD = React.useMemo(() => derive(view, items), [view, items, spellDetails]); // eslint-disable-line react-hooks/exhaustive-deps
+	// exhaustion changes the numbers the sheet shows (speed, hit point maximum...) while it lasts; baseD is the character without it
+	const exhaustion = play ? clampExhaustion(play.exhaustion) : 0;
+	// spell slots made with Flexible Casting count as spell slots until the next long rest
+	const createdSlots = play ? play.createdSlots : undefined;
+	const d = React.useMemo(() => applyCreatedSlots(applyExhaustion(baseD, exhaustion), createdSlots), [baseD, exhaustion, createdSlots]);
 
 	if (!play || playKey !== currentKey) {
 		return (
@@ -105,8 +124,10 @@ export default function SheetPage() {
 	const addLog = (label, total, detail, flag) => setLog((l) => [{ id: Date.now() + Math.random(), label, total, detail, flag }, ...l].slice(0, 40));
 
 	const roll = (label, bonus) => {
-		const r = rollD20(bonus, play.rollMode);
-		addLog(label, r.total, describeD20(r), r.natural20 ? 'Critical!' : r.natural1 ? 'Fumble' : undefined);
+		// exhaustion gives disadvantage on checks (level 1) and on attacks and saves (level 3)
+		const { mode, note } = exhaustionRollMode(play.rollMode, rollKindOf(label), exhaustion);
+		const r = rollD20(bonus, mode);
+		addLog(label, r.total, [describeD20(r), note].filter(Boolean).join(' · '), r.natural20 ? 'Critical!' : r.natural1 ? 'Fumble' : undefined);
 		return r;
 	};
 	const damage = (label, expr, crit = false) => {
@@ -116,6 +137,15 @@ export default function SheetPage() {
 		addLog(label, r.total, dice);
 	};
 	const freeRoll = (expr, r) => addLog(expr, r.total, r.sides ? `[${r.rolls.join(', ')}]${r.mod ? ` ${r.mod > 0 ? '+' : ''}${r.mod}` : ''}` : `${r.mod}`);
+
+	// Sets the exhaustion level. A lower hit point maximum takes current hit points down with it, but taking exhaustion away
+	// does not give them back.
+	const setExhaustion = (level) => {
+		const next = clampExhaustion(level);
+		const hpMax = applyExhaustion(baseD, next).hpMax;
+		setPlayState((p) => ({ ...p, exhaustion: next, hpCurrent: Math.min(p.hpCurrent, hpMax) }));
+		addLog('Exhaustion', '—', next === 0 ? 'No exhaustion' : `Level ${next}: ${EXHAUSTION_EFFECTS[next]}`);
+	};
 
 	const hp = {
 		damage: (n) => setPlayState((p) => {
@@ -159,6 +189,24 @@ export default function SheetPage() {
 			setPlayState((p) => ({ ...p, hitDiceUsed: p.hitDiceUsed + 1, hpCurrent: Math.min(d.hpMax, p.hpCurrent + heal) }));
 			addLog('Hit die', heal, `d${die}(${r.rolls[0]}) ${d.mods.con >= 0 ? '+' : ''}${d.mods.con} HP`);
 		},
+		// spends several hit dice at once (the biggest first) and heals the total, as spendHitDie does for one
+		spendHitDice: (count) => {
+			const dice = hitDiceToSpend(d.hitDice, play.hitDiceUsed, count);
+			if (!dice.length) return;
+			let healed = 0;
+			dice.forEach((die) => {
+				const r = rollExpression(`1d${die}`);
+				const heal = Math.max(1, r.total + d.mods.con);
+				healed += heal;
+				addLog('Hit die', heal, `d${die}(${r.rolls[0]}) ${d.mods.con >= 0 ? '+' : ''}${d.mods.con} HP`);
+			});
+			setPlayState((p) => ({
+				...p,
+				hitDiceUsed: p.hitDiceUsed + dice.length,
+				hpCurrent: Math.min(d.hpMax, p.hpCurrent + healed),
+				deathSaves: p.hpCurrent === 0 ? { successes: 0, failures: 0 } : p.deathSaves,
+			}));
+		},
 	};
 
 	// Using a magic item's ability: spends its charges and rolls its dice, if it has any
@@ -177,28 +225,65 @@ export default function SheetPage() {
 		const usesMax = abilityMaxUses(ability, d.prof);
 		const usesUsed = Number((play.charges || {})[useKey]) || 0;
 		if (usesMax !== null && usesUsed >= usesMax) return;
-		if (cost > 0 || usesMax !== null) {
-			setPlay({ charges: { ...(play.charges || {}), ...(cost > 0 ? { [item.name]: used + cost } : {}), ...(usesMax !== null ? { [useKey]: usesUsed + 1 } : {}) } });
+		// an ability that costs sorcery points ("6 sorcery points") takes them from the sorcery points the character has, if it has any
+		const points = sorceryMax > 0 ? itemSorceryCost(ability.resource) : 0;
+		if (points > sorceryMax - sorcerySpent) return;
+		if (cost > 0 || usesMax !== null || points > 0) {
+			setPlay({ charges: { ...(play.charges || {}), ...(cost > 0 ? { [item.name]: used + cost } : {}), ...(usesMax !== null ? { [useKey]: usesUsed + 1 } : {}), ...(points > 0 ? { [SORCERY_KEY]: sorcerySpent + points } : {}) } });
 		}
 		// the dice: its own, plus its extra dice for each charge spent beyond its cost
 		const rolled = rollAbilityDice(ability, cost - base);
 		const dice = rolled ? `${rolled.detail}${ability.diceLabel ? ` ${ability.diceLabel}` : ''}` : '';
-		addLog(`${item.name}: ${ability.name}`, rolled ? rolled.total : '—', [dice, cost > 0 ? `${cost} charge${cost === 1 ? '' : 's'} (${max - used - cost}/${max} left)` : '', ability.resource, ability.activation].filter(Boolean).join(' · '));
+		addLog(`${item.name}: ${ability.name}`, rolled ? rolled.total : '—', [dice, cost > 0 ? `${cost} charge${cost === 1 ? '' : 's'} (${max - used - cost}/${max} left)` : '', points > 0 ? `${pointsText(points)} (${sorceryMax - sorcerySpent - points}/${sorceryMax} left)` : ability.resource, ability.activation].filter(Boolean).join(' · '));
 	};
 
-	// a racial trait used in play (Radiant Soul, Healing Hands...): spends one of its limited uses and notes it in the log
+	// Sorcery points: the most the character has, how many are spent (kept with the other charges), and what is left
+	const sorceryMax = sorceryPointsMax(view);
+	const sorcerySpent = Math.min(sorceryMax, Number((play.charges || {})[SORCERY_KEY]) || 0);
+	const pointsText = (points) => `${points} sorcery point${points === 1 ? '' : 's'}`;
+
+	// spends sorcery points on a Metamagic option or another feature and notes it in the log
+	const spendSorcery = (name, points, detail) => {
+		if (!(points > 0) || points > sorceryMax - sorcerySpent) return;
+		setPlay({ charges: { ...(play.charges || {}), [SORCERY_KEY]: sorcerySpent + points } });
+		addLog(name, '—', [detail, `${pointsText(points)} (${sorceryMax - sorcerySpent - points}/${sorceryMax} left)`].filter(Boolean).join(' · '));
+	};
+
+	// Flexible Casting: spend sorcery points on a new spell slot (it lasts until the next long rest)
+	const createSpellSlot = (level) => {
+		const made = createSlot({ spent: sorcerySpent, max: sorceryMax, created: play.createdSlots }, level);
+		if (!made) return;
+		setPlay({ charges: { ...(play.charges || {}), [SORCERY_KEY]: made.spent }, createdSlots: made.created });
+		addLog('Flexible Casting', '—', `Created a level ${level} spell slot · ${pointsText(made.cost)} (${sorceryMax - made.spent}/${sorceryMax} left)`);
+	};
+
+	// Flexible Casting: spend a spell slot to gain the sorcery points the table gives for its level (never more than the character's most)
+	const convertSpellSlot = (level) => {
+		if ((d.slots?.slots?.[level] || 0) - ((play.slotsUsed || {})[level] || 0) <= 0) return;
+		const made = convertSlot({ spent: sorcerySpent, slotsUsed: play.slotsUsed }, level);
+		if (!made) return;
+		setPlay({ charges: { ...(play.charges || {}), [SORCERY_KEY]: made.spent }, slotsUsed: made.slotsUsed });
+		addLog('Flexible Casting', '—', `Turned a level ${level} spell slot into ${pointsText(made.gained)} (${sorceryMax - made.spent}/${sorceryMax} left)`);
+	};
+
+	// a racial trait or feature used in play (Radiant Soul, Elemental Form...): spends one of its limited uses and any sorcery points
+	// it costs, and notes it in the log
 	const useTrait = (action) => {
 		const key = traitUsesKey(action);
 		const max = action.uses ? abilityMaxUses(action, d.prof) : null;
 		const used = Number((play.charges || {})[key]) || 0;
+		const points = Number(action.sorceryCost) || 0;
 		if (max !== null && used >= max) return;
-		if (max !== null) setPlay({ charges: { ...(play.charges || {}), [key]: used + 1 } });
-		addLog(action.name, '—', [action.activation, max !== null ? `${max - used - 1} of ${max} uses left` : ''].filter(Boolean).join(' · '));
+		if (points > sorceryMax - sorcerySpent) return;
+		if (max !== null || points > 0) {
+			setPlay({ charges: { ...(play.charges || {}), ...(max !== null ? { [key]: used + 1 } : {}), ...(points > 0 ? { [SORCERY_KEY]: sorcerySpent + points } : {}) } });
+		}
+		addLog(action.name, '—', [action.activation, max !== null ? `${max - used - 1} of ${max} uses left` : '', points > 0 ? `${pointsText(points)} (${sorceryMax - sorcerySpent - points}/${sorceryMax} left)` : ''].filter(Boolean).join(' · '));
 	};
 
 	const rest = (type) => {
 		const items = rechargeOnRest(character, play.items, play.charges, type === 'short' ? 'short' : 'long');
-		const traits = resetTraitUses(view, items.charges, type === 'short' ? 'short' : 'long');
+		const traits = resetTraitUses(view, items.charges, type === 'short' ? 'short' : 'long', getSheetActions(view));
 		const recharged = { charges: traits.charges, notes: [...items.notes, ...traits.notes] };
 		items.notes.forEach((note) => addLog('Item charges', '—', note));
 		traits.notes.forEach((note) => addLog('Racial traits', '—', note));
@@ -206,10 +291,16 @@ export default function SheetPage() {
 			setPlay({ pactUsed: 0, ...(recharged.notes.length ? { charges: recharged.charges } : {}) });
 			addLog('Short rest', '—', 'Pact Magic slots restored');
 		} else {
+			// a long rest takes away a level of exhaustion, which can give back some of the hit point maximum
+			const restedExhaustion = exhaustionAfterLongRest(exhaustion);
+			const restedHpMax = applyExhaustion(baseD, restedExhaustion).hpMax;
 			setPlayState((p) => ({
 				...p,
-				...(recharged.notes.length ? { charges: recharged.charges } : {}),
-				hpCurrent: d.hpMax,
+				// the sorcery points come back, and the spell slots Flexible Casting made vanish
+				charges: { ...recharged.charges, ...(sorcerySpent > 0 ? { [SORCERY_KEY]: 0 } : {}) },
+				createdSlots: {},
+				exhaustion: restedExhaustion,
+				hpCurrent: restedHpMax,
 				hpTemp: 0,
 				deathSaves: { successes: 0, failures: 0 },
 				slotsUsed: {},
@@ -217,9 +308,32 @@ export default function SheetPage() {
 				concentration: '',
 				hitDiceUsed: Math.max(0, p.hitDiceUsed - Math.max(1, Math.floor(d.level / 2))),
 			}));
-			addLog('Long rest', '—', 'HP, spell slots and half your hit dice restored');
+			addLog('Long rest', '—', `HP, spell slots and half your hit dice restored${exhaustion > 0 ? '; one level of exhaustion removed' : ''}`);
 		}
 	};
+
+	// Both rests ask first, listing what they give back (nothing is rolled for the list). A short rest also lets hit dice be spent.
+	const askRest = (type) => {
+		setHitDiceToSpendCount(0);
+		setConfirmingRest(type);
+	};
+	const restSummary = (type) => {
+		const items = rechargeOnRest(character, play.items, play.charges, type, true);
+		const traits = resetTraitUses(view, play.charges, type, getSheetActions(view));
+		const parts = { play, itemNotes: items.notes, traitNotes: traits.notes };
+		// the hit points a long rest restores are counted against the maximum once its exhaustion level is lifted
+		return type === 'long'
+			? describeLongRest({ d: applyExhaustion(baseD, exhaustionAfterLongRest(exhaustion)), exhaustion, sorcery: { spent: sorcerySpent, max: sorceryMax }, createdSlots: play.createdSlots, ...parts })
+			: describeShortRest(parts);
+	};
+	const confirmRest = () => {
+		const type = confirmingRest;
+		setConfirmingRest(null);
+		// the hit dice are spent first, so a short rest's healing comes before the rest itself
+		if (type === 'short' && hitDiceToSpendCount > 0) hp.spendHitDice(hitDiceToSpendCount);
+		rest(type);
+	};
+	const hitDiceLeftNow = hitDiceToSpend(d.hitDice, play.hitDiceUsed, Infinity).length;
 
 	// source 'pact' spends a Pact Magic slot; otherwise a regular slot of that level is used
 	const cast = (spell, level, source) => {
@@ -315,7 +429,26 @@ export default function SheetPage() {
 					/>
 				</Box>
 
-				<HeaderPanel character={character} d={d} play={play} setPlay={setPlay} hp={hp} onRoll={roll} onRest={rest} />
+				<HeaderPanel character={character} d={d} play={play} setPlay={setPlay} hp={hp} onRoll={roll} onRest={askRest} onExhaustion={setExhaustion} />
+				<RestDialog
+					open={!!confirmingRest}
+					title={confirmingRest === 'long' ? 'Take a long rest?' : 'Take a short rest?'}
+					confirmLabel={confirmingRest === 'long' ? 'Long rest' : 'Short rest'}
+					summary={confirmingRest ? restSummary(confirmingRest) : null}
+					onCancel={() => setConfirmingRest(null)}
+					onConfirm={confirmRest}
+				>
+					{confirmingRest === 'short' && (
+						<HitDiceSpender
+							left={hitDiceLeftNow}
+							value={Math.min(hitDiceToSpendCount, hitDiceLeftNow)}
+							onChange={setHitDiceToSpendCount}
+							dice={hitDiceLeftByDie(d.hitDice, play.hitDiceUsed).map((x) => `${x.count}d${x.die}`).join(' + ')}
+							con={d.mods.con}
+							hp={`${play.hpCurrent} / ${d.hpMax}`}
+						/>
+					)}
+				</RestDialog>
 
 				<Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '340px minmax(0, 1fr)' }, gap: 2, marginTop: 2, alignItems: 'start' }}>
 					{!isMobile && <AbilityPanels d={d} play={play} setPlay={setPlay} onRoll={roll} />}
@@ -325,11 +458,11 @@ export default function SheetPage() {
 							{tabNames.map((t) => <Tab key={t} label={t} value={t} />)}
 						</Tabs>
 						{activeTab === 'Stats' && <AbilityPanels d={d} play={play} setPlay={setPlay} onRoll={roll} showRollMode={false} />}
-						{activeTab === 'Actions' && <ActionsTab character={view} d={d} play={play} setPlay={setPlay} onAttack={roll} onDamage={damage} onUseAbility={useItemAbility} onCastItemSpell={castItemSpell} onUseTrait={useTrait} />}
-						{activeTab === 'Spells' && <SpellsTab character={view} setPrepared={setPrepared} d={d} play={play} setPlay={setPlay} onCast={cast} onCastItemSpell={castItemSpell} onAttack={roll} onDamage={damage} />}
+						{activeTab === 'Actions' && <ActionsTab character={view} d={d} play={play} setPlay={setPlay} onAttack={roll} onDamage={damage} onUseAbility={useItemAbility} onCastItemSpell={castItemSpell} onUseTrait={useTrait} onSpendSorcery={spendSorcery} onCreateSlot={createSpellSlot} onConvertSlot={convertSpellSlot} />}
+						{activeTab === 'Spells' && <SpellsTab character={view} setPrepared={setPrepared} d={d} play={play} setPlay={setPlay} onCast={cast} onCastItemSpell={castItemSpell} onAttack={roll} onDamage={damage} onSpendSorcery={spendSorcery} onCreateSlot={createSpellSlot} onConvertSlot={convertSpellSlot} />}
 						{activeTab === 'Inventory' && <InventoryTab character={character} d={d} play={play} setPlay={setPlay} />}
 						{activeTab === 'Features' && <FeaturesTab character={view} d={d} play={play} />}
-						{activeTab === 'Notes' && <NotesTab character={character} play={play} setPlay={setPlay} />}
+						{activeTab === 'Notes' && <NotesTab character={character} play={play} setPlay={setPlay} updateInfo={updateInfo} />}
 					</Box>
 				</Box>
 			</Container>

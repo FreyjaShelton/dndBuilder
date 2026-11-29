@@ -132,6 +132,13 @@ export function getItemActions(character, items, charges, attunedNames, itemSpel
 export const getFeatureItems = (character, items, charges) => getMagicItems(character, items, charges)
 	.filter(({ item, max }) => (item.abilities && item.abilities.length) || (item.spells && item.spells.length) || item.bonuses || max > 0);
 
+// When an item's charges come back, in words: "Regains 1d4 charges after a long rest", "Regains all charges at dawn" ('' when they don't).
+export function rechargeText(rule) {
+	if (!rule || !rule.recharge) return '';
+	const amount = String(rule.recharge).toLowerCase() === 'all' ? 'all charges' : `${rule.recharge} charges`;
+	return `Regains ${amount} ${rule.on === 'Dawn' ? 'at dawn' : `after a ${(rule.on || 'Long rest').toLowerCase()}`}`;
+}
+
 // Charges still available.
 export const chargesLeft = (max, used) => Math.max(0, (Number(max) || 0) - (Number(used) || 0));
 
@@ -139,11 +146,27 @@ const appliesAt = (on, type) => (type === 'short' ? (on || 'Long rest') === 'Sho
 
 // Regains charges and resets ability uses at a rest. type 'short' or 'long' (a long rest also covers short-rest and dawn items).
 // Returns { charges: new play.charges, notes: ['Heart of the Storm regains 3 charges (1d4: 3)'] }
-export function rechargeOnRest(character, items, charges, type) {
+// With `preview` set nothing is rolled: the notes say what would come back ("Heart of the Storm regains 1d4 charges") and
+// `charges` is left as it was, so a confirmation can show the rest before it is taken.
+export function rechargeOnRest(character, items, charges, type, preview = false) {
 	const next = { ...(charges || {}) };
 	const notes = [];
 	getMagicItems(character, items, charges).forEach(({ item, max, used }) => {
 		const rule = item.charges;
+		if (preview) {
+			if (rule && max > 0 && rule.recharge && used > 0 && appliesAt(rule.on, type)) {
+				const recharge = String(rule.recharge).trim();
+				const amount = recharge.toLowerCase() === 'all' ? used : /^\d+$/.test(recharge) ? Math.min(used, Number(recharge)) : null;
+				notes.push(amount === null ? `${item.name} regains ${recharge} charges` : `${item.name} regains ${amount} charge${amount === 1 ? '' : 's'}`);
+			}
+			(item.abilities || []).forEach((ability) => {
+				if (ability.uses && (Number(next[abilityUsesKey(item, ability)]) || 0) > 0 && appliesAt(ability.uses.on, type)) notes.push(`${item.name}: ${ability.name} can be used again`);
+			});
+			(item.spells || []).forEach((spell) => {
+				if (spell.uses && (Number(next[itemSpellKey(item, spell)]) || 0) > 0 && appliesAt(spell.uses.on, type)) notes.push(`${item.name}: ${spell.name} can be cast again`);
+			});
+			return;
+		}
 		if (rule && max > 0 && rule.recharge && used > 0 && appliesAt(rule.on, type)) {
 			let regained;
 			let how;

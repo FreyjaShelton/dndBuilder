@@ -10,6 +10,8 @@ import { getClassViews } from '../../utils/multiclass';
 import { itemSpellKey } from '../../utils/itemSpells';
 import { abilityMaxUses, chargesLeft, getMagicItems, itemSpellStats } from './itemCharges';
 import ItemSpellCast from './ItemSpellCast';
+import SorceryPoints from './SorceryPoints';
+import { getFlexibleCasting } from '../../utils/classResources';
 import PreparedSpellsEditor from './PreparedSpellsEditor';
 
 function SlotBubbles({ total, used, onChange }) {
@@ -151,7 +153,7 @@ function SpellCard({ spell, d, play, setPlay, castLevels, onCast, onCastItem, on
 	);
 }
 
-export default function SpellsTab({ character, setPrepared, d, play, setPlay, onCast, onCastItemSpell, onAttack, onDamage }) {
+export default function SpellsTab({ character, setPrepared, d, play, setPlay, onCast, onCastItemSpell, onAttack, onDamage, onSpendSorcery, onCreateSlot, onConvertSlot }) {
 	const magicItems = getMagicItems(character, play.items, play.charges); // their charges, for item spells that spend them
 	// the class whose prepared list is being edited (its index), or null
 	const [editing, setEditing] = React.useState(null);
@@ -236,6 +238,10 @@ export default function SpellsTab({ character, setPrepared, d, play, setPlay, on
 					)}
 				</Box>
 			)}
+
+			<Box sx={{ marginBottom: 2 }}>
+				<SorceryPoints character={character} play={play} setPlay={setPlay} onSpend={onSpendSorcery} flex={getFlexibleCasting(character, d, play, onCreateSlot, onConvertSlot)} />
+			</Box>
 
 			{d.spellStats && d.spells.length === 0 && !itemSpells.length && (
 				<Typography variant="body2" color="text.secondary">No spells chosen yet — pick them on the builder&apos;s Spells step.</Typography>

@@ -115,3 +115,79 @@ export function toggleEquipped(character, items, id) {
 		return i;
 	});
 }
+
+// ---- Filtering and ordering the inventory list --------------------------------------------------------------------------
+
+// The categories an inventory can be filtered by, besides everything and what is equipped.
+export const INVENTORY_CATEGORIES = [
+	{ id: 'weapons', label: 'Weapons' },
+	{ id: 'armor', label: 'Armor & shields' },
+	{ id: 'custom', label: 'Custom items' },
+	{ id: 'gear', label: 'Other gear' },
+];
+
+// The categories an inventory item belongs to. It can be in more than one: a custom weapon is both a weapon and a custom item.
+// Weapons, armor (shields too), custom items (the character's own, and any added by typing a name) and other gear (none of those).
+export function itemCategories(character, item) {
+	const kind = getEquipKind(character, item.name);
+	const categories = [];
+	if (kind === 'weapon') categories.push('weapons');
+	if (kind === 'armor' || kind === 'shield') categories.push('armor');
+	if (item.custom || getCustomGear(character).some((c) => c.name === item.name)) categories.push('custom');
+	return categories.length ? categories : ['gear'];
+}
+
+// The items that match a search and a filter, in their own order.
+//   text      matched against the item's name and note, ignoring case
+//   category  'all', 'equipped' or one of the category ids above
+//   categoriesOf  (item) => the category ids the item belongs to
+export function filterItems(items, { text = '', category = 'all' } = {}, categoriesOf = () => ['gear']) {
+	const query = String(text).trim().toLowerCase();
+	return items.filter((i) => {
+		if (category === 'equipped') { if (!i.equipped) return false; } else if (category !== 'all' && !categoriesOf(i).includes(category)) return false;
+		return !query || `${i.name} ${i.note || ''}`.toLowerCase().includes(query);
+	});
+}
+
+// Moves an item one place up (direction -1) or down (1). When only some items are showing (`visibleIds`), it moves past the next one
+// that is showing, so a click always has a visible effect.
+export function moveItem(items, id, direction, visibleIds) {
+	const from = items.findIndex((i) => i.id === id);
+	if (from < 0) return items;
+	const visible = visibleIds ? new Set(visibleIds) : null;
+	const step = direction < 0 ? -1 : 1;
+	let to = from + step;
+	while (visible && to >= 0 && to < items.length && !visible.has(items[to].id)) to += step;
+	if (to < 0 || to >= items.length) return items;
+	const next = [...items];
+	next.splice(to, 0, next.splice(from, 1)[0]);
+	return next;
+}
+
+// Drops an item where another one is: it takes that item's place, which puts it after that item when it comes from above and
+// before it when it comes from below.
+export function moveItemTo(items, id, targetId) {
+	const from = items.findIndex((i) => i.id === id);
+	const to = items.findIndex((i) => i.id === targetId);
+	if (from < 0 || to < 0 || from === to) return items;
+	const next = [...items];
+	next.splice(to, 0, next.splice(from, 1)[0]);
+	return next;
+}
+
+const byName = (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: 'base' });
+
+// The items sorted by name, 'asc' (A to Z) or 'desc' (Z to A). Items with the same name keep their order.
+export function sortItemsByName(items, direction = 'asc') {
+	const sign = direction === 'desc' ? -1 : 1;
+	return items.map((item, index) => ({ item, index })).sort((a, b) => sign * byName(a.item, b.item) || a.index - b.index).map((x) => x.item);
+}
+
+// Which way the list is sorted by name right now: 'asc', 'desc', or null when it is in some other order (or has fewer than two items).
+export function itemsSortDirection(items) {
+	if (items.length < 2) return null;
+	const pairs = items.slice(1).map((item, i) => byName(items[i], item));
+	if (pairs.every((c) => c <= 0)) return 'asc';
+	if (pairs.every((c) => c >= 0)) return 'desc';
+	return null;
+}

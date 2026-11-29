@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Box, Card, CardContent, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
+import { Box, Card, CardContent, Chip, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
 import { ABILITY_KEYS, ABILITY_NAMES } from '../../utils/abilityScore';
 import { signed } from './dice';
 
@@ -41,6 +41,9 @@ export function RollModeToggle({ play, setPlay }) {
 	);
 }
 
+// A reminder on a panel whose rolls exhaustion gives disadvantage on
+const ExhaustedChip = () => <Chip size="small" color="warning" variant="outlined" label="Disadvantage · exhausted" />;
+
 export default function AbilityPanels({ d, play, setPlay, onRoll, showRollMode = true }) {
 	return (
 		<Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -65,7 +68,10 @@ export default function AbilityPanels({ d, play, setPlay, onRoll, showRollMode =
 
 			<Card sx={{ backgroundColor: 'background.paper' }}>
 				<CardContent sx={{ padding: 1.5, '&:last-child': { paddingBottom: 1.5 } }}>
-					<Typography variant="subtitle2" sx={{ marginBottom: 0.5 }}>Saving Throws</Typography>
+					<Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, marginBottom: 0.5 }}>
+						<Typography variant="subtitle2">Saving Throws</Typography>
+						{d.exhaustion?.attacksAndSaves && <ExhaustedChip />}
+					</Box>
 					{d.saves.map((s) => (
 						<Row key={s.key} proficient={s.proficient} label={s.name} bonus={s.bonus} onRoll={() => onRoll(`${s.name} save`, s.bonus)} />
 					))}
@@ -74,7 +80,10 @@ export default function AbilityPanels({ d, play, setPlay, onRoll, showRollMode =
 
 			<Card sx={{ backgroundColor: 'background.paper' }}>
 				<CardContent sx={{ padding: 1.5, '&:last-child': { paddingBottom: 1.5 } }}>
-					<Typography variant="subtitle2" sx={{ marginBottom: 0.5 }}>Skills</Typography>
+					<Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, marginBottom: 0.5 }}>
+						<Typography variant="subtitle2">Skills</Typography>
+						{d.exhaustion?.checks && <ExhaustedChip />}
+					</Box>
 					{d.skills.map((s) => (
 						<Row
 							key={s.key}

@@ -1,13 +1,14 @@
 import * as React from 'react';
-import { Box, Button, Checkbox, Chip, Collapse, FormControlLabel, Menu, MenuItem, Typography } from '@mui/material';
-import { MAX_ATTUNED, describeItemBonuses, describeMagicItem, getAttunedNames, getItemSkillPick, toggleAttunement } from '../../utils/equipment';
+import { Box, Button, Chip, Collapse, Menu, MenuItem, Typography } from '@mui/material';
+import { describeItemBonuses, describeMagicItem, getAttunedNames, getItemSkillPick } from '../../utils/equipment';
 import { ABILITY_NAMES } from '../../utils/abilityScore';
 import { itemSpellKey } from '../../utils/itemSpells';
-import { abilityChargeOptions, abilityMaxUses, abilityUsesKey, chargesLeft, getItemActions, getMagicItems, itemSpellStats } from './itemCharges';
+import { itemSorceryCost } from '../../utils/classResources';
+import { abilityChargeOptions, abilityMaxUses, abilityUsesKey, chargesLeft, getItemActions, getMagicItems, itemSpellStats, rechargeText } from './itemCharges';
 import ItemSpellCast from './ItemSpellCast';
 import RichText from '../../components/RichText';
 
-const HEADING_SX = { color: 'primary.main', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 1 };
+export const HEADING_SX = { color: 'primary.main', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 1 };
 
 export function Bubbles({ total, used, onChange, label }) {
 	return (
@@ -32,12 +33,27 @@ export function Bubbles({ total, used, onChange, label }) {
 	);
 }
 
+// The charges of the item an ability or spell spends, shown like an ability's own uses: how many are left, a bubble for each (click one
+// to change the count) and when they come back. `entry` is { item, max, used } from getMagicItems.
+function ItemCharges({ entry, setCharges }) {
+	const { item, max, used } = entry;
+	return (
+		<Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', marginTop: 0.5 }} data-testid="item-charges-line">
+			<Typography variant="caption" sx={{ minWidth: 90 }}>Charges {max - used}/{max}</Typography>
+			<Bubbles total={max} used={used} label={`${item.name} charge`} onChange={(u) => setCharges({ [item.name]: Math.max(0, Math.min(max, u)) })} />
+			<Typography variant="caption" sx={{ color: 'text.secondary' }}>{[item.name, rechargeText(item.charges)].filter(Boolean).join(' · ')}</Typography>
+		</Box>
+	);
+}
+
 // One use of an item's ability: what it is, what it costs, its limited uses, and the button that spends them and rolls its dice.
-function Ability({ item, ability, active, left, dc, prof, charges, setCharges, onUse }) {
+// sorceryLeft: the sorcery points the character has left, or null when it has none to track
+function Ability({ item, ability, active, left, max, used, dc, prof, charges, setCharges, onUse, sorceryLeft }) {
 	const cost = Number(ability.cost) || 0;
 	const usesMax = abilityMaxUses(ability, prof);
 	const usesUsed = usesMax === null ? 0 : Math.min(usesMax, Number(charges[abilityUsesKey(item, ability)]) || 0);
-	const enough = active && (cost === 0 || left >= cost) && (usesMax === null || usesUsed < usesMax);
+	const points = sorceryLeft === null ? 0 : itemSorceryCost(ability.resource);
+	const enough = active && (cost === 0 || left >= cost) && (usesMax === null || usesUsed < usesMax) && points <= (sorceryLeft || 0);
 	const [open, setOpen] = React.useState(false);
 	const [menu, setMenu] = React.useState(null);
 	// an ability that can take extra charges for more dice: a menu of how many to spend
@@ -51,9 +67,8 @@ function Ability({ item, ability, active, left, dc, prof, charges, setCharges, o
 					<Typography sx={{ fontWeight: 600, lineHeight: 1.2 }}>{ability.name}</Typography>
 					<Typography variant="caption" sx={{ color: 'text.secondary' }}>{item.name}</Typography>
 				</Box>
-				{!active && <Chip size="small" color="warning" variant="outlined" label="Needs attunement" />}
 				{cost > 0 && <Chip size="small" variant="outlined" color={left >= cost ? 'secondary' : 'default'} label={`${cost}${ability.extraCharges ? '+' : ''} charge${cost === 1 && !ability.extraCharges ? '' : 's'}`} />}
-				{ability.resource && <Chip size="small" variant="outlined" label={ability.resource} />}
+				{ability.resource && <Chip size="small" variant="outlined" color={points > 0 && points <= sorceryLeft ? 'secondary' : 'default'} label={ability.resource} />}
 				{save && <Chip size="small" variant="outlined" label={save} />}
 				<Button size="small" variant="contained" disabled={!enough} onClick={(e) => (pick ? setMenu(e.currentTarget) : onUse(item, ability))}>
 					{ability.dice && !pick ? `Use (${ability.dice})` : 'Use'}
@@ -66,6 +81,7 @@ function Ability({ item, ability, active, left, dc, prof, charges, setCharges, o
 					))}
 				</Menu>
 			</Box>
+			{cost > 0 && max > 0 && <ItemCharges entry={{ item, max, used }} setCharges={setCharges} />}
 			{usesMax !== null && (
 				<Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', marginTop: 0.5 }}>
 					<Typography variant="caption" sx={{ minWidth: 90 }}>Uses {usesMax - usesUsed}/{usesMax}</Typography>
@@ -88,7 +104,7 @@ function Ability({ item, ability, active, left, dc, prof, charges, setCharges, o
 }
 
 // A spell a magic item lets the character cast, among the actions: cast it with the spell's own uses (never a slot).
-function SpellRow({ spell, d, charges, setCharges, onCast, itemChargesLeft }) {
+function SpellRow({ spell, d, charges, setCharges, onCast, itemEntry }) {
 	const key = itemSpellKey({ name: spell.fromItem }, spell);
 	const usesMax = abilityMaxUses(spell, d.prof);
 	const usesUsed = usesMax === null ? 0 : Math.min(usesMax, Number(charges[key]) || 0);
@@ -105,12 +121,12 @@ function SpellRow({ spell, d, charges, setCharges, onCast, itemChargesLeft }) {
 						{[spell.fromItem, spell.level === 0 ? 'Cantrip' : `Level ${spell.level} spell`, spell.castLevel > spell.level ? `cast at level ${spell.castLevel}` : ''].filter(Boolean).join(' · ')}
 					</Typography>
 				</Box>
-				{!spell.active && <Chip size="small" color="warning" variant="outlined" label="Needs attunement" />}
 				{spell.concentration && <Chip size="small" variant="outlined" label="Concentration" />}
 				{saveMatch && stats && <Chip size="small" variant="outlined" label={`${saveMatch[1].slice(0, 3).toUpperCase()} save DC ${stats.saveDc}`} />}
 				{spell.cost > 0 && <Chip size="small" variant="outlined" color="secondary" label={`${spell.cost}${spell.upcast ? '+' : ''} charge${spell.cost === 1 && !spell.upcast ? '' : 's'}`} />}
-				<ItemSpellCast spell={spell} ready={ready} chargesLeft={itemChargesLeft} onCast={onCast} />
+				<ItemSpellCast spell={spell} ready={ready} chargesLeft={itemEntry ? chargesLeft(itemEntry.max, itemEntry.used) : 0} onCast={onCast} />
 			</Box>
+			{spell.cost > 0 && itemEntry && itemEntry.max > 0 && <ItemCharges entry={itemEntry} setCharges={setCharges} />}
 			{usesMax !== null && (
 				<Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', marginTop: 0.5 }}>
 					<Typography variant="caption" sx={{ minWidth: 90 }}>Uses {usesMax - usesUsed}/{usesMax}</Typography>
@@ -137,61 +153,58 @@ function SpellRow({ spell, d, charges, setCharges, onCast, itemChargesLeft }) {
 // "+1 Armor Class, +2 Stealth checks": what an item's bonuses add (see utils/equipment.js)
 export const bonusText = describeItemBonuses;
 
-// The carried magic items' abilities, under the kind of action they are (Actions, Bonus actions, Reactions...), then each item's
-// charges, attunement and bonuses. On the Actions tab.
-export default function ItemAbilities({ character, play, setPlay, onUse, onCastSpell, spellSaveDc, prof, d }) {
+// The carried magic items' abilities and spells, by the kind of action they are: [{ id, title, rows }] (see getItemActions). The
+// Actions tab shows each kind under one heading, together with the actions of the character's features and traits.
+export function getItemActionSections(character, play, d) {
+	const carried = new Set((play.items || []).filter((i) => Number(i.qty) > 0).map((i) => i.name));
+	return getItemActions(character, play.items, play.charges || {}, getAttunedNames(character, carried), (d && d.itemSpells) || []);
+}
+
+// The rows of one kind of action from magic items (a section from getItemActionSections).
+export function ItemActionRows({ section, character, play, setPlay, onUse, onCastSpell, spellSaveDc, prof, d, sorceryLeft = null }) {
+	const entries = getMagicItems(character, play.items, play.charges);
+	const charges = play.charges || {};
+	const setCharges = (patch) => setPlay({ charges: { ...charges, ...patch } });
+	return section.rows.map(({ item, ability, spell, active, max, used }, i) => (spell ? (
+		<SpellRow
+			key={`spell${item.name}${spell.name}`} spell={spell} d={d} charges={charges} setCharges={setCharges} onCast={onCastSpell}
+			itemEntry={entries.find((x) => x.item.name === spell.fromItem)}
+		/>
+	) : (
+		<Ability
+			key={`${item.name}${ability.name}${i}`} item={item} ability={ability} active={active} left={chargesLeft(max, used)} max={max} used={used} dc={spellSaveDc} prof={prof}
+			charges={charges} setCharges={setCharges} onUse={onUse} sorceryLeft={sorceryLeft}
+		/>
+	)));
+}
+
+// Each carried magic item with its charges and bonuses. On the Actions tab, below the actions.
+// (Attunement is chosen on the Inventory tab, not here.)
+export default function ItemAbilities({ character, play, setPlay }) {
 	const entries = getMagicItems(character, play.items, play.charges);
 	const [open, setOpen] = React.useState({});
 	if (!entries.length) return null;
 	const charges = play.charges || {};
 	const setCharges = (patch) => setPlay({ charges: { ...charges, ...patch } });
-	const carried = new Set((play.items || []).filter((i) => Number(i.qty) > 0).map((i) => i.name));
-	const attuned = getAttunedNames(character, carried);
-	const sections = getItemActions(character, play.items, charges, attuned, (d && d.itemSpells) || []);
 
 	return (
 		<Box>
-			{sections.map((section) => (
-				<Box key={section.id} sx={{ marginTop: 3 }} data-testid={`item-actions-${section.id}`}>
-					<Typography variant="subtitle2" sx={HEADING_SX}>{section.title} <Typography component="span" variant="caption" sx={{ textTransform: 'none', letterSpacing: 0, color: 'text.secondary' }}>from magic items</Typography></Typography>
-					{section.rows.map(({ item, ability, spell, active, max, used }, i) => (spell ? (
-						<SpellRow
-							key={`spell${item.name}${spell.name}`} spell={spell} d={d} charges={charges} setCharges={setCharges} onCast={onCastSpell}
-							itemChargesLeft={(() => { const e = entries.find((x) => x.item.name === spell.fromItem); return e ? chargesLeft(e.max, e.used) : 0; })()}
-						/>
-					) : (
-						<Ability
-							key={`${item.name}${ability.name}${i}`} item={item} ability={ability} active={active} left={chargesLeft(max, used)} dc={spellSaveDc} prof={prof}
-							charges={charges} setCharges={setCharges} onUse={onUse}
-						/>
-					)))}
-				</Box>
-			))}
-
 			<Box sx={{ marginTop: 3 }}>
 				<Typography variant="subtitle2" sx={HEADING_SX}>Magic items</Typography>
 				{entries.map(({ item, max, used }) => {
 					const left = chargesLeft(max, used);
 					const rule = item.charges;
-					const isAttuned = attuned.includes(item.name);
 					const bonuses = bonusText(item.bonuses, getItemSkillPick(character, item.name));
 					const passives = (item.abilities || []).filter((a) => a.activation === 'Passive');
 					return (
 						<Box key={item.name} sx={{ border: 1, borderColor: 'divider', borderRadius: 2, padding: 1.5, marginBottom: 1.5 }}>
 							<Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
 								<Typography sx={{ fontWeight: 700, flex: 1 }}>{item.name}</Typography>
-								{item.attunement && (
-									<FormControlLabel
-										sx={{ marginRight: 0 }}
-										control={<Checkbox size="small" checked={isAttuned} disabled={!isAttuned && attuned.length >= MAX_ATTUNED} onChange={() => setPlay({ attuned: toggleAttunement(attuned, item.name) })} />}
-										label={<Typography variant="body2">Attuned</Typography>}
-									/>
-								)}
 							</Box>
 							{describeMagicItem(item) && <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>{describeMagicItem(item)}</Typography>}
 							{bonuses && (
-								<Typography variant="body2" sx={{ marginTop: 0.5, color: item.attunement && !isAttuned ? 'text.disabled' : 'success.main' }}>
-									{bonuses}{item.attunement && !isAttuned ? ' (while attuned)' : ''}
+								<Typography variant="body2" sx={{ marginTop: 0.5, color: 'success.main' }}>
+									{bonuses}
 								</Typography>
 							)}
 							{passives.length > 0 && (
@@ -203,7 +216,7 @@ export default function ItemAbilities({ character, play, setPlay, onUse, onCastS
 									<Bubbles total={max} used={used} label="Charge" onChange={(u) => setCharges({ [item.name]: Math.max(0, Math.min(max, u)) })} />
 									{rule.recharge && (
 										<Typography variant="caption" sx={{ color: 'text.secondary' }}>
-											Regains {String(rule.recharge).toLowerCase() === 'all' ? 'all charges' : `${rule.recharge} charges`} {rule.on === 'Dawn' ? 'at dawn' : `after a ${(rule.on || 'Long rest').toLowerCase()}`}
+											{rechargeText(rule)}
 										</Typography>
 									)}
 								</Box>

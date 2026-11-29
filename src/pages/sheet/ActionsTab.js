@@ -1,10 +1,17 @@
 import * as React from 'react';
-import { Box, Button, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
+import { Box, Button, Chip, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
 import { signed } from './dice';
-import ItemAbilities from './ItemAbilities';
-import TraitActions from './TraitActions';
+import ItemAbilities, { HEADING_SX, ItemActionRows, getItemActionSections } from './ItemAbilities';
+import { TraitActionRows, getTraitActionsOf } from './TraitActions';
+import { ACTION_SECTIONS } from './itemCharges';
+import { getSheetActions } from '../../utils/featureActions';
+import SorceryPoints from './SorceryPoints';
+import { SORCERY_KEY, getFlexibleCasting, sorceryPointsMax } from '../../utils/classResources';
 
-export default function ActionsTab({ character, d, play, setPlay, onAttack, onDamage, onUseAbility, onCastItemSpell, onUseTrait }) {
+// the label for where a group of actions comes from, under the heading of their kind
+const SOURCE_SX = { display: 'block', marginTop: 1.5, color: 'text.secondary', textTransform: 'uppercase', letterSpacing: 0.5, fontWeight: 600 };
+
+export default function ActionsTab({ character, d, play, setPlay, onAttack, onDamage, onUseAbility, onCastItemSpell, onUseTrait, onSpendSorcery, onCreateSlot, onConvertSlot }) {
 	const strMod = d.mods.str;
 	const unarmed = {
 		name: 'Unarmed Strike',
@@ -13,6 +20,13 @@ export default function ActionsTab({ character, d, play, setPlay, onAttack, onDa
 		mastery: '',
 	};
 	const rows = [unarmed, ...d.attacks];
+	// the actions of the character's features and traits, and of the magic items carried, to show together by kind of action
+	const traitActions = getSheetActions(character);
+	const itemSections = getItemActionSections(character, play, d);
+	// sorcery points (Sorcerers): how many there are and are spent, for Flexible Casting and the actions that cost them
+	const sorceryMax = sorceryPointsMax(character);
+	const sorcerySpent = Math.min(sorceryMax, Number((play.charges || {})[SORCERY_KEY]) || 0);
+	const flex = getFlexibleCasting(character, d, play, onCreateSlot, onConvertSlot);
 
 	return (
 		<Box>
@@ -21,7 +35,10 @@ export default function ActionsTab({ character, d, play, setPlay, onAttack, onDa
 				<TableHead>
 					<TableRow>
 						<TableCell>Attack</TableCell>
-						<TableCell align="center">To hit</TableCell>
+						<TableCell align="center">
+								To hit
+								{d.exhaustion?.attacksAndSaves && <Chip size="small" color="warning" variant="outlined" label="Disadvantage · exhausted" sx={{ display: 'flex', marginTop: 0.5 }} />}
+							</TableCell>
 						<TableCell align="center">Damage</TableCell>
 						<TableCell>Notes</TableCell>
 					</TableRow>
@@ -46,13 +63,31 @@ export default function ActionsTab({ character, d, play, setPlay, onAttack, onDa
 				</TableBody>
 			</Table>
 			</TableContainer>
-			<TraitActions character={character} play={play} setPlay={setPlay} prof={d.prof} onUse={onUseTrait} />
-			<ItemAbilities character={character} play={play} setPlay={setPlay} onUse={onUseAbility} onCastSpell={onCastItemSpell} spellSaveDc={d.spellStats?.saveDc} prof={d.prof} d={d} />
-			{d.spellStats && (
-				<Typography variant="body2" sx={{ marginTop: 2, color: 'text.secondary' }}>
-					Spell attack {signed(d.spellStats.attackBonus)} · Spell save DC {d.spellStats.saveDc} — open the Spells tab to cast.
-				</Typography>
-			)}
+			<SorceryPoints character={character} play={play} setPlay={setPlay} onSpend={onSpendSorcery} />
+			{/* each kind of action under one heading, then where the actions come from */}
+			{ACTION_SECTIONS.map((section) => {
+				const traitRows = getTraitActionsOf(traitActions, section.id);
+				const itemSection = itemSections.find((s) => s.id === section.id);
+				if (!traitRows.length && !itemSection) return null;
+				return (
+					<Box key={section.id} sx={{ marginTop: 3 }} data-testid={`actions-${section.id}`}>
+						<Typography variant="subtitle2" sx={HEADING_SX}>{section.title}</Typography>
+						{traitRows.length > 0 && (
+							<Box data-testid={`trait-actions-${section.id}`}>
+								<Typography variant="caption" sx={SOURCE_SX}>Features and traits</Typography>
+								<TraitActionRows rows={traitRows} play={play} setPlay={setPlay} prof={d.prof} onUse={onUseTrait} sorceryLeft={sorceryMax - sorcerySpent} flex={flex} />
+							</Box>
+						)}
+						{itemSection && (
+							<Box data-testid={`item-actions-${section.id}`}>
+								<Typography variant="caption" sx={SOURCE_SX}>Magic items</Typography>
+								<ItemActionRows section={itemSection} character={character} play={play} setPlay={setPlay} onUse={onUseAbility} onCastSpell={onCastItemSpell} spellSaveDc={d.spellStats?.saveDc} prof={d.prof} d={d} sorceryLeft={sorceryMax ? sorceryMax - sorcerySpent : null} />
+							</Box>
+						)}
+					</Box>
+				);
+			})}
+			<ItemAbilities character={character} play={play} setPlay={setPlay} />
 			{d.attacks.length === 0 && (
 				<Typography variant="body2" sx={{ marginTop: 2, color: 'text.secondary' }}>
 					{d.equipping

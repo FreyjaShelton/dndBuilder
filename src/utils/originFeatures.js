@@ -108,10 +108,11 @@ export function getTraitActions(character) {
 }
 
 // Resets the trait uses that come back at this rest ('short' or 'long'). Returns { charges, notes }.
-export function resetTraitUses(character, charges, type) {
+// `actions` is the list to reset (default: the racial traits); the sheet passes every action it shows (see featureActions.js).
+export function resetTraitUses(character, charges, type, actions = getTraitActions(character)) {
 	const next = { ...(charges || {}) };
 	const notes = [];
-	getTraitActions(character).forEach((a) => {
+	actions.forEach((a) => {
 		const key = traitUsesKey(a);
 		if (!a.uses || !(Number(next[key]) > 0)) return;
 		if (type === 'short' && a.uses.on !== 'Short rest') return;

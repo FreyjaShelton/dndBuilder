@@ -1,15 +1,20 @@
 import * as React from 'react';
 import {
-	Autocomplete, Box, Button, Checkbox, IconButton, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
+	Autocomplete, Box, Button, Checkbox, Chip, IconButton, Table, TableBody, TableCell, TableHead, TableRow, TableSortLabel, TextField, Typography,
 	createFilterOptions,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteIcon from '@mui/icons-material/Delete';
+import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import AttunementPanel from '../../components/AttunementPanel';
 import { formatItemStats, getAttuned, getAttunableItems, getAttunedNames, getCharacterItem } from '../../utils/equipment';
 import { getArmorProficiencies, isWeaponProficient } from '../../utils/characterCalc';
 import { describePack, getPackContents } from '../../utils/itemIndex';
-import { getCatalog, getEquipKind, getEquipped, newItemId, toggleEquipped, unpackItem, usesEquipping } from './inventory';
+import {
+	INVENTORY_CATEGORIES, filterItems, getCatalog, getEquipKind, getEquipped, itemCategories, itemsSortDirection, moveItem, moveItemTo, newItemId, sortItemsByName, toggleEquipped, unpackItem, usesEquipping,
+} from './inventory';
 
 const COINS = [['pp', 'PP'], ['gp', 'GP'], ['ep', 'EP'], ['sp', 'SP'], ['cp', 'CP']];
 const filter = createFilterOptions({ limit: 50 });
@@ -27,11 +32,26 @@ export default function InventoryTab({ character, d, play, setPlay }) {
 	const armorText = getArmorProficiencies(character).toLowerCase();
 	const [name, setName] = React.useState('');
 	const [qty, setQty] = React.useState(1);
+	// the filter on the list, and the item being dragged (and the one it is over) while reordering
+	const [search, setSearch] = React.useState('');
+	const [category, setCategory] = React.useState('all');
+	const [dragId, setDragId] = React.useState(null);
+	const [overId, setOverId] = React.useState(null);
 
 	const total = items.reduce((sum, i) => sum + (Number(i.weight) || 0) * (Number(i.qty) || 0), 0);
 	const capacity = (Number(d.finals.str) || 0) * 15;
 
 	const setItems = (next) => setPlay({ items: next });
+	// the items that match the filter; reordering works on the whole list, moving past the hidden items
+	const visible = filterItems(items, { text: search, category }, (i) => itemCategories(character, i));
+	const visibleIds = visible.map((i) => i.id);
+	const filtering = search.trim() !== '' || category !== 'all';
+	const categories = [{ id: 'all', label: 'All' }, ...(equipping ? [{ id: 'equipped', label: 'Equipped' }] : []), ...INVENTORY_CATEGORIES];
+	const endDrag = () => { setDragId(null); setOverId(null); };
+	// Clicking Item sorts the whole list by name, A to Z, and clicking again reverses it. The order is the real one (the arrows and
+	// dragging carry on from it), so the arrow on the heading shows only while the list is still sorted that way.
+	const sortDirection = itemsSortDirection(items);
+	const sortByName = () => setItems(sortItemsByName(items, sortDirection === 'asc' ? 'desc' : 'asc'));
 	const setQtyOf = (id, value) => setItems(items.map((i) => (i.id === id ? { ...i, qty: Math.max(0, Math.floor(Number(value) || 0)) } : i)));
 	const setWeightOf = (id, value) => setItems(items.map((i) => (i.id === id ? { ...i, weight: value === '' ? '' : Math.max(0, Number(value) || 0) } : i)));
 	const remove = (id) => setItems(items.filter((i) => i.id !== id));
@@ -149,19 +169,68 @@ export default function InventoryTab({ character, d, play, setPlay }) {
 				</Typography>
 			)}
 
+			<Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, marginBottom: 1 }}>
+				<TextField
+					size="small"
+					label="Filter items"
+					value={search}
+					onChange={(e) => setSearch(e.target.value)}
+					sx={{ width: { xs: '100%', sm: 220 } }}
+				/>
+				{categories.map((c) => (
+					<Chip
+						key={c.id}
+						size="small"
+						label={c.label}
+						color={category === c.id ? 'primary' : 'default'}
+						variant={category === c.id ? 'filled' : 'outlined'}
+						onClick={() => setCategory(c.id)}
+					/>
+				))}
+			</Box>
+			{filtering && (
+				<Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', marginBottom: 1 }}>
+					Showing {visible.length} of {items.length} items.{' '}
+					<Button size="small" onClick={() => { setSearch(''); setCategory('all'); }} sx={{ padding: '0 6px', minWidth: 0, textTransform: 'none' }}>Clear filter</Button>
+				</Typography>
+			)}
+
 			<Table size="small" sx={{ '& .MuiTableCell-root': { paddingX: { xs: 0.5, sm: 2 } } }}>
 				<TableHead>
 					<TableRow>
-						<TableCell>Item</TableCell>
+						<TableCell sx={{ width: 28, padding: 0 }} />
+						<TableCell sortDirection={sortDirection || false}>
+							<TableSortLabel active={!!sortDirection} direction={sortDirection || 'asc'} onClick={sortByName}>Item</TableSortLabel>
+						</TableCell>
 						{equipping && <TableCell align="center" sx={{ width: { xs: 64, sm: 84 } }}>Equipped</TableCell>}
 						<TableCell align="center" sx={{ width: { xs: 64, sm: 90 } }}>Qty</TableCell>
 						<TableCell align="center" sx={{ width: { xs: 72, sm: 96 } }}>Lb each</TableCell>
-						<TableCell sx={{ width: 48, padding: 0 }} />
+						<TableCell sx={{ width: { xs: 96, sm: 112 }, padding: 0 }} />
 					</TableRow>
 				</TableHead>
 				<TableBody>
-					{items.map((i) => (
-						<TableRow key={i.id}>
+					{visible.map((i, index) => (
+						<TableRow
+							key={i.id}
+							onDragOver={(e) => { if (dragId) { e.preventDefault(); if (overId !== i.id) setOverId(i.id); } }}
+							onDrop={(e) => { e.preventDefault(); if (dragId) setItems(moveItemTo(items, dragId, i.id)); endDrag(); }}
+							sx={{ opacity: dragId === i.id ? 0.4 : 1, ...(dragId && overId === i.id && dragId !== i.id ? { outline: 2, outlineColor: 'primary.main', outlineStyle: 'solid', outlineOffset: -2 } : {}) }}
+						>
+							<TableCell
+								sx={{ padding: 0, cursor: 'grab', color: 'text.secondary', textAlign: 'center' }}
+								draggable
+								onDragStart={(e) => {
+									e.dataTransfer.effectAllowed = 'move';
+									e.dataTransfer.setData('text/plain', i.id);
+									const row = e.currentTarget.closest('tr');
+									if (row) e.dataTransfer.setDragImage(row, 0, 0);
+									setDragId(i.id);
+								}}
+								onDragEnd={endDrag}
+								aria-label={`Drag to move ${i.name}`}
+							>
+								<DragIndicatorIcon fontSize="small" sx={{ verticalAlign: 'middle' }} />
+							</TableCell>
 							<TableCell>
 								{i.name}
 								{i.note && !(equipping && (i.note === 'worn' || i.note === 'equipped')) && <Typography component="span" variant="caption" sx={{ marginLeft: 0.75, color: 'text.secondary' }}>({i.note})</Typography>}
@@ -215,13 +284,18 @@ export default function InventoryTab({ character, d, play, setPlay }) {
 									/>
 								) : (Number(i.weight) || 0)}
 							</TableCell>
-							<TableCell sx={{ padding: 0 }}>
+							<TableCell sx={{ padding: 0, whiteSpace: 'nowrap' }}>
+								<IconButton size="small" aria-label={`Move ${i.name} up`} disabled={index === 0} onClick={() => setItems(moveItem(items, i.id, -1, visibleIds))}><KeyboardArrowUpIcon fontSize="small" /></IconButton>
+								<IconButton size="small" aria-label={`Move ${i.name} down`} disabled={index === visible.length - 1} onClick={() => setItems(moveItem(items, i.id, 1, visibleIds))}><KeyboardArrowDownIcon fontSize="small" /></IconButton>
 								<IconButton size="small" aria-label={`Remove ${i.name}`} onClick={() => remove(i.id)}><DeleteIcon fontSize="small" /></IconButton>
 							</TableCell>
 						</TableRow>
 					))}
 					{items.length === 0 && (
-						<TableRow><TableCell colSpan={equipping ? 5 : 4} sx={{ color: 'text.secondary' }}>Nothing in your inventory yet. Add an item above.</TableCell></TableRow>
+						<TableRow><TableCell colSpan={equipping ? 6 : 5} sx={{ color: 'text.secondary' }}>Nothing in your inventory yet. Add an item above.</TableCell></TableRow>
+					)}
+					{items.length > 0 && visible.length === 0 && (
+						<TableRow><TableCell colSpan={equipping ? 6 : 5} sx={{ color: 'text.secondary' }}>No items match the filter.</TableCell></TableRow>
 					)}
 				</TableBody>
 			</Table>

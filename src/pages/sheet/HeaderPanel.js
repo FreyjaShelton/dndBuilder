@@ -4,9 +4,10 @@ import {
 } from '@mui/material';
 import { signed } from './dice';
 import { hitDiceLeftByDie } from './derive';
+import ExhaustionTracker from './ExhaustionTracker';
 
 export const CONDITIONS = [
-	'Blinded', 'Charmed', 'Deafened', 'Exhaustion', 'Frightened', 'Grappled', 'Incapacitated', 'Invisible',
+	'Blinded', 'Charmed', 'Deafened', 'Frightened', 'Grappled', 'Incapacitated', 'Invisible',
 	'Paralyzed', 'Petrified', 'Poisoned', 'Prone', 'Restrained', 'Stunned', 'Unconscious',
 ];
 
@@ -18,7 +19,8 @@ const movementLine = (d) => [
 	...Object.entries(d.senses || {}).map(([k, r]) => `${SENSE_NAMES[k] || k} ${r} ft`),
 ].join(' · ');
 
-function Stat({ label, value, onClick }) {
+// note: a line under the value for a number that exhaustion has changed ("normally 30"), shown in the warning color
+function Stat({ label, value, onClick, note }) {
 	return (
 		<Box
 			onClick={onClick}
@@ -28,12 +30,13 @@ function Stat({ label, value, onClick }) {
 			}}
 		>
 			<Typography variant="caption" sx={{ color: 'text.secondary', textTransform: 'uppercase', letterSpacing: 0.5 }}>{label}</Typography>
-			<Typography variant="h6" sx={{ lineHeight: 1.2 }}>{value}</Typography>
+			<Typography variant="h6" sx={{ lineHeight: 1.2, color: note ? 'warning.main' : 'text.primary' }}>{value}</Typography>
+			{note && <Typography variant="caption" sx={{ display: 'block', color: 'warning.main', lineHeight: 1.2 }}>{note}</Typography>}
 		</Box>
 	);
 }
 
-export default function HeaderPanel({ character, d, play, setPlay, hp, onRoll, onRest }) {
+export default function HeaderPanel({ character, d, play, setPlay, hp, onRoll, onRest, onExhaustion }) {
 	const [amount, setAmount] = React.useState('');
 	const [condAnchor, setCondAnchor] = React.useState(null);
 	const hpPercent = d.hpMax ? Math.max(0, Math.min(100, (play.hpCurrent / d.hpMax) * 100)) : 0;
@@ -42,6 +45,7 @@ export default function HeaderPanel({ character, d, play, setPlay, hp, onRoll, o
 	const hitDiceLeft = Math.max(0, hitDiceTotal - play.hitDiceUsed);
 	const hitDiceText = hitDiceLeftByDie(d.hitDice, play.hitDiceUsed).map((x) => `${x.count}d${x.die}`).join(' + ') || '0';
 	const n = Number(amount);
+	const base = d.exhaustion.base; // the numbers before exhaustion
 
 	return (
 		<Card sx={{ backgroundColor: 'background.paper' }}>
@@ -56,7 +60,7 @@ export default function HeaderPanel({ character, d, play, setPlay, hp, onRoll, o
 				<Box sx={{ display: { xs: 'grid', sm: 'flex' }, gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', flexWrap: 'wrap', gap: 1.5, marginBottom: 2 }}>
 					<Stat label="Armor Class" value={d.ac} />
 					<Stat label="Initiative" value={signed(d.initiative)} onClick={() => onRoll('Initiative', d.initiative)} />
-					<Stat label="Speed" value={`${d.speed} ft`} />
+					<Stat label="Speed" value={`${d.speed} ft`} note={d.speed !== base.speed ? `exhausted · normally ${base.speed}` : undefined} />
 					<Stat label="Proficiency" value={signed(d.prof)} />
 					<Stat label="Passive Perc." value={d.passivePerception} />
 					<Box sx={{ textAlign: 'center', minWidth: { xs: 0, sm: 78 }, padding: 1, border: 1, borderColor: play.inspiration ? 'primary.main' : 'divider', borderRadius: 2 }}>
@@ -78,6 +82,9 @@ export default function HeaderPanel({ character, d, play, setPlay, hp, onRoll, o
 								{play.hpCurrent}<span style={{ opacity: 0.5, fontSize: 20 }}> / {d.hpMax}</span>
 								{play.hpTemp > 0 && <span style={{ color: '#6ab0f3', fontSize: 18 }}>  +{play.hpTemp} temp</span>}
 							</Typography>
+							{d.hpMax !== base.hpMax && (
+								<Typography variant="caption" sx={{ color: 'warning.main' }}>Max halved by exhaustion · normally {base.hpMax}</Typography>
+							)}
 						</Box>
 						<TextField
 							size="small"
@@ -119,6 +126,8 @@ export default function HeaderPanel({ character, d, play, setPlay, hp, onRoll, o
 						</Box>
 					)}
 				</Box>
+
+				<ExhaustionTracker d={d} onChange={onExhaustion} />
 
 				<Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, marginTop: 2 }}>
 					<Typography variant="body2" sx={{ color: 'text.secondary' }}>
