@@ -1,7 +1,9 @@
-// Fills DnD_Beyond_Character_Sheet.pdf (a five page fillable sheet: main page, features and equipment, more features
-// and equipment, background and notes, spells) from a built character. Works for 2014 and 2024 characters.
+// Fills DnD_Beyond_Character_Sheet.pdf from a built character. Works for 2014 and 2024 characters. The template's main page
+// and spell page are filled in; its features, equipment and background pages are replaced by pages laid out to fit the
+// character (see columnPages.js).
 // The sheet's fields are looked up by name with spacing and case ignored (some names carry trailing spaces); the spell
 // page is a table whose rows are listed in beyondSpellRows.js.
+// Nothing is cut off: what does not fit a box, a cell or a table is put on pages added after the sheet (see sheetText.js).
 import { ABILITY_KEYS, formatSigned, getModifier } from '../../utils/abilityScore';
 import {
 	getArmorClass, getArmorProficiencies, getAttacks, getBackground, getClass, getClassFeatureNames, getFinalAbilities,
@@ -16,65 +18,25 @@ import { getBackgroundChoiceSummaries, getBackgroundTools } from '../../utils/ba
 import { getRaceChoiceSummaries, getRaceSpellInfo, getRaceTools } from '../../utils/raceChoices';
 import { getCharacterFeats, getFeatGrantedSpells } from '../../utils/featSpells';
 import { richToPlain } from '../../utils/richText';
-import { describeItemBonuses, describeMagicItem, getAttunedNames, getCustomGear, getItemSkillPick, getOwnedItems, getTotalWeight, getWeaponData, getWornArmorName } from '../../utils/equipment';
+import { describeItemBonuses, describeMagicItem, getAttunedNames, getCustomGear, getItemSkillPick, MAX_ATTUNED, getOwnedItems, getTotalWeight, getWeaponData, getWornArmorName } from '../../utils/equipment';
 import { abilityMaxUses, itemMaxCharges } from '../sheet/itemCharges';
 import { getItemSpells } from '../../utils/itemSpells';
 import { splitGold } from '../../utils/currency';
 import { getSelectedSpells } from '../../utils/spells';
 import { getAlwaysPrepared } from '../../utils/spells2014';
 import SPELL_ROWS from './beyondSpellRows';
+import { featuresMarkdown, removeTablePointers } from './featureText';
+import { heading, plainToMarkdown, table } from './pageMarkdown';
+import { addColumnPages, appendOverflowPages } from './columnPages';
+import { createOverflow, fitBoxes, fitLine, makeSafe, flattenSheet, uprightFields, MORE } from './sheetText';
 
 const norm = (s) => String(s).replace(/\s+/g, ' ').trim().toLowerCase();
 
 // ---- text helpers ------------------------------------------------------------------------------------------------
 
-// The standard PDF font can only draw WinAnsi characters; anything else would make the whole sheet fail.
-function makeSafe(font) {
-	const set = new Set(font.getCharacterSet());
-	const map = { '‑': '-', '−': '-', '→': '->', '≥': '>=', '≤': '<=', ' ': ' ', '​': '', '⁠': '' };
-	return (text) => String(text === undefined || text === null ? '' : text).replace(/[\s\S]/gu, (ch) => {
-		if (ch === '\n') return ch;
-		if (map[ch] !== undefined) return map[ch];
-		return set.has(ch.codePointAt(0)) ? ch : '?';
-	});
-}
-
-// Greedy word wrap using the font's real widths; honors existing line breaks.
-function wrapText(font, text, size, width) {
-	const lines = [];
-	String(text).split('\n').forEach((para) => {
-		if (para === '') { lines.push(''); return; }
-		let line = '';
-		para.split(/\s+/).filter(Boolean).forEach((word) => {
-			const next = line ? `${line} ${word}` : word;
-			if (font.widthOfTextAtSize(next, size) <= width) { line = next; return; }
-			if (line) lines.push(line);
-			// a single word wider than the box is cut
-			let rest = word;
-			while (font.widthOfTextAtSize(rest, size) > width && rest.length > 1) {
-				let n = rest.length - 1;
-				while (n > 1 && font.widthOfTextAtSize(rest.slice(0, n), size) > width) n -= 1;
-				lines.push(rest.slice(0, n));
-				rest = rest.slice(n);
-			}
-			line = rest;
-		});
-		lines.push(line);
-	});
-	return lines;
-}
-
-const firstSentences = (text, max) => {
-	const flat = String(text).replace(/\s+/g, ' ').trim();
-	if (flat.length <= max) return flat;
-	const cut = flat.slice(0, max);
-	const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '));
-	return stop > max * 0.5 ? cut.slice(0, stop + 1) : `${cut.replace(/\s+\S*$/, '')}...`;
-};
-
 // ---- the filler -------------------------------------------------------------------------------------------------------
 
-function createFiller(form, font) {
+function createFiller(form, font, overflow) {
 	const safe = makeSafe(font);
 	const byName = new Map(form.getFields().map((f) => [norm(f.getName()), f]));
 	const missing = new Set();
@@ -83,43 +45,47 @@ function createFiller(form, font) {
 		if (!f) { missing.add(name); return null; }
 		return f;
 	};
-	const rectOf = (field) => field.acroField.getWidgets()[0].getRectangle();
+	const boxOf = (field) => {
+		const widget = field.acroField.getWidgets()[0];
+		return { ...widget.getRectangle(), border: widget.getBorderStyle()?.getWidth() ?? 0 };
+	};
+	const write = (field, str, size, multiline = false) => {
+		if (multiline) field.enableMultiline();
+		field.setFontSize(size);
+		field.setText(str);
+	};
 
 	return {
 		missing,
 		safe,
-		size: (name) => { const f = lookup(name); return f ? rectOf(f) : null; },
-		// A single line that shrinks to fit its box.
-		text(name, value, { max = 9, min = 4.5 } = {}) {
+		overflow,
+		// A single line that shrinks to fit its box. If it is still too wide it is shortened, and the whole of it goes on the added
+		// pages after `label`. Pass label: null when the caller records the whole row itself. Returns false when shortened.
+		text(name, value, { max = 9, min, label = '' } = {}) {
 			const f = lookup(name);
-			if (!f) return;
+			if (!f) return true;
 			const str = safe(value).replace(/\s*\n\s*/g, ' ').trim();
-			if (!str) return;
-			const { width, height } = rectOf(f);
-			let size = Math.min(max, Math.abs(height) * 0.78);
-			while (size > min && font.widthOfTextAtSize(str, size) > width - 3) size -= 0.25;
-			f.setFontSize(size);
-			f.setText(str);
+			if (!str) return true;
+			const fitted = fitLine(font, str, boxOf(f), { max, min });
+			write(f, fitted.text, fitted.size, fitted.multiline);
+			if (fitted.truncated && label !== null) overflow.add('Entries shortened on the sheet', label ? `${label}: ${str}` : str);
+			return !fitted.truncated;
 		},
-		// Several lines in a box: the biggest font (down to `min`) at which all of it fits; extra text is cut.
-		block(name, value, { max = 8, min = 4.5, lineHeight = 1.15 } = {}) {
+		// Several lines in a box, at the biggest readable font at which all of it fits; the rest goes on the added pages under `title`.
+		block(name, value, { max = 8, min, title = name } = {}) {
 			const f = lookup(name);
 			if (!f) return;
 			const str = safe(value).trim();
 			if (!str) return;
-			const { width, height } = rectOf(f);
-			const w = width - 5;
-			const h = Math.abs(height) - 3;
-			let size = max;
-			let lines = wrapText(font, str, size, w);
-			while (size > min && lines.length * size * lineHeight > h) { size -= 0.25; lines = wrapText(font, str, size, w); }
-			const capacity = Math.max(1, Math.floor(h / (size * lineHeight)));
-			f.setFontSize(size);
-			f.setText(lines.slice(0, capacity).join('\n'));
+			const { size, columns, rest } = fitBoxes(font, str, [boxOf(f)], { max, min });
+			write(f, columns[0], size, true);
+			if (rest) overflow.add(`${title} (continued)`, rest);
 		},
-		// text from the rules data can hold characters the standard font cannot draw (a real minus sign), so it is made safe first
-		wrapText: (text, size, width) => wrapText(font, safe(text), size, width),
-		widthOf: (text, size) => font.widthOfTextAtSize(safe(text), size),
+		// Would this text fit its box at a readable size?
+		fits(name, value, { max = 8 } = {}) {
+			const f = lookup(name);
+			return !f || !fitBoxes(font, safe(value).trim(), [boxOf(f)], { max }).rest;
+		},
 	};
 }
 
@@ -179,8 +145,8 @@ export function getDefenses(character) {
 		text.split(/[.!]\s+/).forEach((s) => {
 			const r = s.match(/resistance to ([a-z, and]+?) damage/i);
 			if (r) resist.push(`Resistance: ${r[1].replace(/\s+/g, ' ')}`);
-			if (/immun(e|ity) to/i.test(s) && !/spell|can't|cannot/i.test(s.slice(0, 20))) resist.push(firstSentences(s, 70));
-			if (/advantage on saving throws against/i.test(s)) saves.push(firstSentences(s.replace(/^You have /i, '').replace(/^you /i, ''), 90));
+			if (/immun(e|ity) to/i.test(s) && !/spell|can't|cannot/i.test(s.slice(0, 20))) resist.push(s.trim().replace(/\.$/, ''));
+			if (/advantage on saving throws against/i.test(s)) saves.push(s.replace(/^You have /i, '').replace(/^you /i, '').trim().replace(/\.$/, ''));
 		});
 	});
 	return { defenses: [...new Set(resist)].join('\n'), saves: [...new Set(saves)].join('\n') };
@@ -234,9 +200,14 @@ const ordinal = (n) => ({ 1: '1st', 2: '2nd', 3: '3rd' }[n] || `${n}th`);
 
 // ---- the main function -------------------------------------------------------------------------------------------------------
 
-export function fillBeyondSheet(pdfDoc, character, font) {
+const ATTACK_ROWS = 6;
+const REPLACED_PAGES = 3; // the template's pages 2 to 4
+
+export function fillBeyondSheet(pdfDoc, character, font, boldFont, italicFont) {
 	const form = pdfDoc.getForm();
-	const f = createFiller(form, font);
+	uprightFields(form);
+	const overflow = createOverflow();
+	const f = createFiller(form, font, overflow);
 	const { info } = character;
 	const cls = getClass(character);
 	const race = getRace(character);
@@ -256,14 +227,12 @@ export function fillBeyondSheet(pdfDoc, character, font) {
 	const speciesLabel = race ? (subrace ? subrace.name : race.name) : '';
 	const bgLabel = bg ? (bg.name === 'Custom' ? character.background.customName : bg.name) : '';
 
-	// ---- page headers (repeated on each page)
-	[['CharacterName', ''], ['CharacterName', '2'], ['CharacterName', '3'], ['CharacterName', '4']].forEach(([n, i]) => f.text(`${n}${i}`, info.name, { max: 13 }));
-	['', '2', '3'].forEach((i) => {
-		f.text(`CLASS  LEVEL${i}`, classLabel, { max: 9 });
-		f.text(`PLAYER NAME${i}`, info.player, { max: 9 });
-		f.text(`RACE${i}`, speciesLabel, { max: 9 });
-		f.text(`BACKGROUND${i}`, bgLabel, { max: 9 });
-	});
+	// ---- page 1 header
+	f.text('CharacterName', info.name, { max: 13, label: 'Character name' });
+	f.text('CLASS  LEVEL', classLabel, { max: 9, label: 'Class and level' });
+	f.text('PLAYER NAME', info.player, { max: 9, label: 'Player name' });
+	f.text('RACE', speciesLabel, { max: 9, label: 'Race' });
+	f.text('BACKGROUND', bgLabel, { max: 9, label: 'Background' });
 
 	// ---- abilities, saves, skills
 	const saves = getSavingThrows(character);
@@ -293,7 +262,7 @@ export function fillBeyondSheet(pdfDoc, character, font) {
 	if (finals.wis !== '') f.text('Passive1', 10 + skillBonus('perception'), { max: 11 });
 	if (finals.wis !== '') f.text('Passive2', 10 + skillBonus('insight'), { max: 11 });
 	if (finals.int !== '') f.text('Passive3', 10 + skillBonus('investigation'), { max: 11 });
-	f.block('AdditionalSenses', getSenses(character).join('\n'), { max: 8 });
+	f.block('AdditionalSenses', getSenses(character).join('\n'), { max: 8, title: 'Senses' });
 
 	// ---- combat numbers
 	if (finals.dex !== '') f.text('Init', formatSigned(getInitiative(character)), { max: 14 });
@@ -314,15 +283,15 @@ export function fillBeyondSheet(pdfDoc, character, font) {
 		// walking first, then any other speed the race or a magic item gives
 		const names = { walk: 'Walking', swim: 'Swimming', climb: 'Climbing', fly: 'Flying', burrow: 'Burrowing' };
 		const speeds = getSpeeds(character);
-		f.block('Speed', Object.keys(names).filter((k) => k in speeds).map((k) => `${speeds[k]} ft. (${names[k]})`).join('\n'), { max: 9 });
+		f.block('Speed', Object.keys(names).filter((k) => k in speeds).map((k) => `${speeds[k]} ft. (${names[k]})`).join('\n'), { max: 9, min: 5.5, title: 'Speed' });
 	}
 	if (picked) {
 		f.text('MaxHP', getHitPoints(character), { max: 15 });
 		f.text('Total', getHitDice(character).map((x) => `${x.count}d${x.die}`).join(' + '), { max: 9 });
 	}
 	const { defenses, saves: saveNotes } = getDefenses(character);
-	f.block('Defenses', defenses, { max: 7.5 });
-	f.block('SaveModifiers', saveNotes, { max: 7 });
+	f.block('Defenses', defenses, { max: 7.5, title: 'Defenses' });
+	f.block('SaveModifiers', saveNotes, { max: 7, title: 'Saving throw modifiers' });
 
 	// ---- attacks: weapons first, then attack-roll cantrips
 	const weaponData = getWeaponData(character);
@@ -346,13 +315,18 @@ export function fillBeyondSheet(pdfDoc, character, font) {
 			rows.push({ name: s.name, bonus: formatSigned(casting.attackBonus), damage, notes: `Cantrip; ${rangeShort(s.range)}; ${componentsShort(s.components)}` });
 		});
 	}
-	rows.slice(0, 6).forEach((r, i) => {
+	const attackLine = (r) => `${r.name}: ${[`${r.bonus} to hit`, r.damage, r.notes].filter(Boolean).join(', ')}`;
+	rows.slice(0, ATTACK_ROWS).forEach((r, i) => {
 		const n = i + 1;
-		f.text(n === 1 ? 'Wpn Name' : `Wpn Name ${n}`, r.name, { max: 9 });
-		f.text(`Wpn${n} AtkBonus`, r.bonus, { max: 9 });
-		f.text(`Wpn${n} Damage`, r.damage, { max: 8 });
-		f.text(`Wpn Notes ${n}`, r.notes, { max: 7.5 });
+		const whole = [
+			f.text(n === 1 ? 'Wpn Name' : `Wpn Name ${n}`, r.name, { max: 9, label: null }),
+			f.text(`Wpn${n} AtkBonus`, r.bonus, { max: 9, label: null }),
+			f.text(`Wpn${n} Damage`, r.damage, { max: 8, label: null }),
+			f.text(`Wpn Notes ${n}`, r.notes, { max: 7.5, label: null }),
+		];
+		if (whole.includes(false)) overflow.add('Attacks shortened on the sheet', attackLine(r));
 	});
+	rows.slice(ATTACK_ROWS).forEach((r) => overflow.add('More attacks and cantrips', attackLine(r)));
 
 	// ---- proficiencies and languages
 	const toolNames = [];
@@ -373,26 +347,26 @@ export function fillBeyondSheet(pdfDoc, character, font) {
 			'=== TOOLS ===', [...new Set(toolNames)].join(', ') || 'None', '',
 			'=== LANGUAGES ===', getLanguages(character).join('; '),
 		].join('\n');
-		f.block('ProficienciesLang', profText, { max: 8 });
+		f.block('ProficienciesLang', profText, { max: 8, title: 'Proficiencies and languages' });
 	}
 
-	// ---- features, traits and feats across the six feature columns (pages 2 and 3)
+	// ---- features, traits and feats (for the feature pages)
 	const featureBlocks = [];
+	const feats = edition2024 ? getOriginFeats(character) : getCharacterFeats(character).map((x) => x.feat);
 	if (picked) {
-		featureBlocks.push({ title: `=== ${[...new Set(classNames.filter(Boolean))].join(' / ').toUpperCase()} FEATURES ===`, items: (edition2024 ? getClassFeatureNames(cls, level).map((n) => ({ name: n, text: '' })) : getSheetFeatures(character).map((x) => ({ name: x.label, text: x.description || '' }))) });
+		featureBlocks.push({ title: `=== ${[...new Set(classNames.filter(Boolean))].join(' / ').toUpperCase()} FEATURES ===`, items: (edition2024 ? getClassFeatureNames(cls, level).map((n) => ({ name: n, text: '' })) : getSheetFeatures(character).filter((x) => !(/\(feat\)/.test(x.label) && feats.includes(x.shortLabel))).map((x) => ({ name: x.label, text: x.printDescription || '' }))) });
 	}
 	if (race) {
 		const items = traitsOf(character).map((t) => ({ name: t.name, text: t.description || '' }));
 		if (!edition2024) getRaceChoiceSummaries(character).forEach((l) => items.push({ name: l, text: '' }));
 		if (items.length) featureBlocks.push({ title: `=== ${(speciesLabel || 'SPECIES').toUpperCase()} TRAITS ===`, items });
 	}
-	const feats = edition2024 ? getOriginFeats(character) : getCharacterFeats(character).map((x) => x.feat);
 	if (feats.length) {
 		const featData = getEditionData(character.edition).feats || [];
 		featureBlocks.push({ title: '=== FEATS ===', items: [...new Set(feats)].map((n) => ({ name: n, text: (featData.find((x) => x.name === n) || {}).description || '' })) });
 	}
 	const bgItems = [];
-	if (!edition2024 && bg?.features) bg.features.filter((x) => x.description).forEach((x) => bgItems.push({ name: `${x.name} (${bg.name})`, text: x.description }));
+	if (!edition2024 && bg?.features) bg.features.filter((x) => x.description).forEach((x) => bgItems.push({ name: `${x.name} (${bg.name})`, text: removeTablePointers(x.description) }));
 	else if (bg?.feature?.name) bgItems.push({ name: `${bg.feature.name} (${bg.name})`, text: bg.feature.description || '' });
 	if (!edition2024) getBackgroundChoiceSummaries(character).forEach((l) => bgItems.push({ name: l, text: '' }));
 	if (bgItems.length) featureBlocks.push({ title: `=== ${(bgLabel || 'BACKGROUND').toUpperCase()} ===`, items: bgItems });
@@ -412,60 +386,57 @@ export function fillBeyondSheet(pdfDoc, character, font) {
 					bonusLine(item.bonuses, getItemSkillPick(character, item.name)) ? `Bonus${item.attunement ? ' while attuned' : ''}: ${bonusLine(item.bonuses, getItemSkillPick(character, item.name))}.` : '',
 					richToPlain(item.description),
 					...(item.spells || []).map((sp) => { const max = abilityMaxUses(sp, prof); return `Casts ${sp.name}${Number(sp.level) > 0 ? ` at level ${sp.level}` : ''}: ${max === null ? 'no limit' : `${max}/${sp.uses.on ? sp.uses.on.toLowerCase() : 'rest'}`}${sp.ability ? ` (${sp.ability.toUpperCase()})` : ''}.`; }),
-					...(item.abilities || []).map((a) => [`${a.name}${a.activation ? ` (${a.activation.toLowerCase()})` : ''}${a.cost ? ` [${a.cost} charge${a.cost === 1 ? '' : 's'}]` : ''}${usesLine(a)}:`, richToPlain(a.description), a.dice ? `Roll ${a.dice} ${a.diceLabel || ''}.` : ''].filter(Boolean).join(' ')),
 				].filter(Boolean).join('\n'),
+				abilities: (item.abilities || []).map((a) => ({
+					name: `${a.name}${a.activation ? ` (${a.activation.toLowerCase()})` : ''}${a.cost ? ` [${a.cost} charge${a.cost === 1 ? '' : 's'}]` : ''}${usesLine(a)}`,
+					text: [richToPlain(a.description), a.dice ? `Roll ${a.dice}${a.diceLabel ? ` ${a.diceLabel}` : ''}.` : ''].filter(Boolean).join('\n'),
+				})),
 			})),
 		});
 	}
-	fillFeatureColumns(f, featureBlocks);
+	// A short list of key features and traits for the ACTIONS boxes on page 1: names only, without where they come from.
+	if (picked) fillNameList(f, 'Actions1', getClassFeatureGroups(character, cls, level), 'Class features');
+	if (race) fillNameList(f, 'Actions2', [{ title: `=== ${(speciesLabel || 'SPECIES').toUpperCase()} TRAITS ===`, names: traitsOf(character).map((t) => t.name) }], 'Traits');
 
-	// A short list of key features and traits for the ACTIONS boxes on page 1.
-	if (picked) {
-		const classLines = featureBlocks[0] ? featureBlocks[0].items.map((x) => x.name) : [];
-		f.block('Actions1', ['=== CLASS FEATURES ===', ...classLines].join('\n'), { max: 8 });
-	}
-	if (race) f.block('Actions2', [`=== ${(speciesLabel || 'SPECIES').toUpperCase()} TRAITS ===`, ...traitsOf(character).map((t) => t.name)].join('\n'), { max: 8 });
-
-	// ---- equipment and coins (pages 2 and 3)
+	// ---- equipment and coins (for the equipment pages)
 	const owned = getOwnedItems(character);
 	const worn = getWornArmorName(character);
-	owned.slice(0, 56).forEach((item, i) => {
-		const w = (Number(item.weight) || 0) * (item.quantity || 1);
-		f.text(`Eq Name${i}`, `${item.name}${item.name === worn ? ' (worn)' : ''}`, { max: 8.5 });
-		f.text(`Eq Qty${i}`, item.quantity || 1, { max: 8.5 });
-		if (w) f.text(`Eq Weight${i}`, Math.round(w * 100) / 100, { max: 8.5 });
-	});
-	// the magic items the character is attuned to (the sheet has room for three)
-	attunedNow.forEach((name, i) => {
-		const item = owned.find((x) => x.name === name);
-		const n = i + 1;
-		f.text(`Attuned Name${n}`, name, { max: 8.5 });
-		f.text(`Attuned Qty${n}`, item.quantity || 1, { max: 8.5 });
-		if (Number(item.weight)) f.text(n === 3 ? 'AttunedWeight3' : `Attuned Weight${n}`, Math.round(Number(item.weight) * (item.quantity || 1) * 100) / 100, { max: 8.5 });
-	});
-	const coins = { cp: 0, sp: 0, ep: 0, pp: 0, ...splitGold(getCarriedGold(character) || 0) };
-	['cp', 'sp', 'ep', 'gp', 'pp'].forEach((k) => { if (coins[k]) f.text(k.toUpperCase(), coins[k], { max: 11 }); });
-	const carried = Math.round(getTotalWeight(character) * 100) / 100;
-	if (owned.length) f.text('Weight Carried', `${carried} lb.`, { max: 8 });
-	if (Number(finals.str)) {
-		f.text('Encumbered', `${finals.str * 5} lb.`, { max: 8 });
-		f.text('PushDragLift', `${finals.str * 30} lb.`, { max: 8 });
-	}
+	const weightOf = (item) => {
+		const w = Math.round((Number(item.weight) || 0) * (item.quantity || 1) * 100) / 100;
+		return w ? `${w} lb.` : '';
+	};
+	// `slots` empty rows are added to make up that many, to write in
+	const itemTable = (items, slots = 0) => table(['Name', 'Qty', 'Weight'], [
+		...items.map((item) => [`${item.name}${item.name === worn ? ' (worn)' : ''}`, String(item.quantity || 1), weightOf(item)]),
+		...Array.from({ length: Math.max(0, slots - items.length) }, () => ['', '', '']),
+	]);
+	// a section with nothing in it is left out
+	const sectionsMarkdown = (sections) => sections.filter(([, body]) => body).map(([title, body]) => `${heading(2, title)}\n\n${body}`).join('\n\n');
+	const coins = { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0, ...splitGold(getCarriedGold(character) || 0) };
+	const carrying = [
+		['Coins', ['cp', 'sp', 'ep', 'gp', 'pp'].filter((k) => coins[k]).map((k) => `${coins[k]} ${k.toUpperCase()}`).join(', ')],
+		['Weight carried', owned.length ? `${Math.round(getTotalWeight(character) * 100) / 100} lb.` : ''],
+		['Encumbered', Number(finals.str) ? `${finals.str * 5} lb.` : ''],
+		['Push / drag / lift', Number(finals.str) ? `${finals.str * 30} lb.` : ''],
+	].filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`).join('\n');
+	const equipmentMarkdown = sectionsMarkdown([
+		['Coins and carrying', carrying],
+		['Attuned magic items', itemTable(attunedNow.map((name) => owned.find((x) => x.name === name)), MAX_ATTUNED)],
+		['Equipment', itemTable(owned)],
+	]);
 
-	// ---- background and appearance (page 4)
-	f.text('SIZE', race ? (race.size || '') : '', { max: 9 });
-	f.text('AGE', info.age, { max: 9 });
-	f.text('HEIGHT', info.height, { max: 9 });
-	f.text('WEIGHT', info.weight, { max: 9 });
-	f.text('ALIGNMENT', info.alignment, { max: 9 });
-	f.text('SKIN', info.skin, { max: 9 });
-	f.text('EYES', info.eyes, { max: 9 });
-	f.text('HAIR', info.hair, { max: 9 });
-	f.block('PersonalityTraits', character.background.personalityTraits, { max: 8.5 });
-	f.block('Ideals', character.background.ideals, { max: 8.5 });
-	f.block('Bonds', character.background.bonds, { max: 8.5 });
-	f.block('Flaws', character.background.flaws, { max: 8.5 });
-	f.block('Backstory', info.backstory, { max: 9 });
+	// ---- background and appearance (for the background pages)
+	const details = [
+		['Size', race?.size], ['Age', info.age], ['Height', info.height], ['Weight', info.weight], ['Alignment', info.alignment],
+		['Skin', info.skin], ['Eyes', info.eyes], ['Hair', info.hair],
+	].filter(([, value]) => value).map(([label, value]) => plainToMarkdown(`${label}: ${value}`)).join('\n');
+	const backgroundMarkdown = sectionsMarkdown([
+		['Details', details],
+		...[
+			['Personality traits', character.background.personalityTraits], ['Ideals', character.background.ideals],
+			['Bonds', character.background.bonds], ['Flaws', character.background.flaws], ['Character backstory', info.backstory],
+		].map(([title, text]) => [title, plainToMarkdown(text)]),
+	]);
 
 	// ---- spells (page 5)
 	if (casting && cls) {
@@ -477,46 +448,49 @@ export function fillBeyondSheet(pdfDoc, character, font) {
 	}
 	fillSpellTable(f, character, spells, casting, cls, castingList, classNames);
 
-	return { missing: [...f.missing] };
+	const filled = flattenSheet(pdfDoc, font);
+
+	// the template's features, equipment and background pages give way to pages laid out to fit this character
+	for (let i = 0; i < REPLACED_PAGES; i++) pdfDoc.removePage(1);
+	const fonts = { font, boldFont: boldFont || font, italicFont: italicFont || boldFont || font };
+	let detailPages = 0;
+	const groups = [
+		['Features & Traits', featuresMarkdown(featureBlocks)],
+		['Equipment', equipmentMarkdown],
+		['Background', backgroundMarkdown],
+	].map(([title, markdown]) => {
+		const result = addColumnPages(pdfDoc, fonts, markdown, {
+			// the equipment list ends in empty rows, for what is picked up later
+			fillLastTable: title === 'Equipment', title: info.name ? `${info.name} - ${title}` : title, index: 1 + detailPages });
+		detailPages += result.pages;
+		return { title, markdown, ...result };
+	});
+
+	const addedPages = appendOverflowPages(pdfDoc, fonts, overflow.sections(), { name: info.name });
+	return { missing: [...f.missing], addedPages, detailPages, details: groups, overflow: overflow.sections(), filled };
 }
 
-// ---- features: paragraphs flowed down the six columns ---------------------------------------------------------------
+// ---- the names on page 1 --------------------------------------------------------------------------------------------
 
-const FEATURE_COLUMNS = ['FeaturesTraits1', 'FeaturesTraits2', 'FeaturesTraits3', 'FeaturesTraits4', 'FeaturesTraits5', 'FeaturesTraits6'];
+// The class features as lists of bare names. A multiclassed character gets one list under each class's name.
+function getClassFeatureGroups(character, cls, level) {
+	if (is2024(character)) return [{ title: '=== CLASS FEATURES ===', names: getClassFeatureNames(cls, level) }];
+	const features = getSheetFeatures(character);
+	const classNames = [...new Set(features.map((x) => x.className || ''))];
+	return classNames.map((className) => ({
+		title: `=== ${className ? `${className.toUpperCase()} FEATURES` : 'CLASS FEATURES'} ===`,
+		names: [...new Set(features.filter((x) => (x.className || '') === className).map((x) => x.shortLabel))],
+	}));
+}
 
-function fillFeatureColumns(f, blocks) {
-	if (!blocks.some((b) => b.items.length)) return;
-	const dims = f.size(FEATURE_COLUMNS[0]);
-	if (!dims) return;
-	const width = dims.width - 5;
-	const rowsPerColumn = (size) => Math.floor((Math.abs(dims.height) - 3) / (size * 1.12));
-	// the most detailed version (full text, then trimmed, then names only) at the largest font that fits all six columns
-	const variants = [
-		(it) => (it.text ? `${it.name}: ${it.text.replace(/\s*\n\s*/g, ' ')}` : it.name),
-		(it) => (it.text ? `${it.name}: ${firstSentences(it.text, 260)}` : it.name),
-		(it) => (it.text ? `${it.name}: ${firstSentences(it.text, 110)}` : it.name),
-		(it) => it.name,
-	];
-	const sizes = [7, 6.5, 6, 5.5, 5];
-	const build = (variant) => blocks.filter((b) => b.items.length).flatMap((b) => [b.title, ...b.items.map(variant), '']);
-	let chosen = null;
-	for (const variant of variants) {
-		const paragraphs = build(variant);
-		for (const size of sizes) {
-			const lines = paragraphs.flatMap((p) => f.wrapText(p, size, width));
-			if (lines.length <= rowsPerColumn(size) * FEATURE_COLUMNS.length) { chosen = { size, lines }; break; }
-		}
-		if (chosen) break;
-	}
-	if (!chosen) {
-		const size = 5;
-		chosen = { size, lines: build(variants[3]).flatMap((p) => f.wrapText(p, size, width)) };
-	}
-	const per = rowsPerColumn(chosen.size);
-	FEATURE_COLUMNS.forEach((name, i) => {
-		const slice = chosen.lines.slice(i * per, (i + 1) * per);
-		if (slice.some((l) => l.trim())) f.block(name, slice.join('\n'), { max: chosen.size, min: chosen.size - 0.5, lineHeight: 1.12 });
-	});
+// One name to a line, or when that is too long for the box, the names run together; whatever still does not fit carries on
+// onto the added pages.
+function fillNameList(f, field, groups, title) {
+	const filled = groups.filter((g) => g.names.length);
+	if (!filled.length) return;
+	const listed = filled.map((g) => [g.title, ...g.names].join('\n')).join('\n');
+	const compact = filled.map((g) => `${g.title}\n${g.names.join(', ')}`).join('\n');
+	f.block(field, f.fits(field, listed) ? listed : compact, { max: 8, title });
 }
 
 // ---- spells: header rows, spells and spacer rows flowed down the table ------------------------------------------------
@@ -548,28 +522,49 @@ function fillSpellTable(f, character, spells, casting, cls, castingList, classNa
 	};
 	let entries = build(true);
 	if (entries.length > SPELL_ROWS.length) entries = build(false);
+	// when the table is too short for them all, its last row points to the added pages, where the rest are listed
+	let left = [];
 	if (entries.length > SPELL_ROWS.length) {
-		const hidden = entries.length - SPELL_ROWS.length + 1;
-		entries = [...entries.slice(0, SPELL_ROWS.length - 1), { kind: 'more', name: `...and ${hidden} more (see the Spells tab)` }];
+		let end = SPELL_ROWS.length - 1;
+		if (entries[end - 1].kind === 'header') end -= 1; // no level heading with nothing under it
+		left = entries.slice(end);
+		entries = [...entries.slice(0, end), { kind: 'more', name: MORE }];
 	}
+
+	// a spell's columns, in the order of the table
+	const cellsOf = (s) => {
+		// a spell is cast with the class it was learned with
+		const spellClass = classNames && s.casterIndex !== undefined && classNames[s.casterIndex] ? classNames[s.casterIndex] : className;
+		const spellStats = (castingList || []).find((c) => c.index === s.casterIndex) || casting;
+		return {
+			name: s.name,
+			source: spellSourceOf(character, s, spellClass, always, grants),
+			saveHit: saveOrHit(s, spellStats?.attackBonus),
+			castingTime: castingTimeShort(s.castingTime),
+			range: rangeShort(s.range),
+			components: componentsShort(s.components),
+			duration: durationShort(s.duration),
+			notes: [s.concentration ? 'Concentration' : '', s.ritual ? 'Ritual' : ''].filter(Boolean).join(', '),
+		};
+	};
+	const spellLine = (s) => {
+		const c = cellsOf(s);
+		const detail = [c.source, c.saveHit !== '--' ? `save/attack ${c.saveHit}` : '', `time ${c.castingTime}`, `range ${c.range}`, c.components, c.duration, c.notes].filter(Boolean).join('; ');
+		return `${c.name}: ${detail}`;
+	};
 
 	entries.forEach((e, i) => {
 		const row = SPELL_ROWS[i];
 		if (!row || e.kind === 'blank') return;
 		if (e.kind === 'header') { f.text(row.name, e.name, { max: 8 }); f.text(row.source, e.source, { max: 8 }); return; }
 		if (e.kind === 'more') { f.text(row.name, e.name, { max: 8 }); return; }
-		const s = e.spell;
 		f.text(row.prepared, 'O', { max: 8 });
-		f.text(row.name, s.name, { max: 8 });
-		// a spell is cast with the class it was learned with
-		const spellClass = classNames && s.casterIndex !== undefined && classNames[s.casterIndex] ? classNames[s.casterIndex] : className;
-		const spellStats = (castingList || []).find((c) => c.index === s.casterIndex) || casting;
-		f.text(row.source, spellSourceOf(character, s, spellClass, always, grants), { max: 7.5 });
-		f.text(row.saveHit, saveOrHit(s, spellStats?.attackBonus), { max: 7.5 });
-		f.text(row.castingTime, castingTimeShort(s.castingTime), { max: 7.5 });
-		f.text(row.range, rangeShort(s.range), { max: 7.5 });
-		f.text(row.components, componentsShort(s.components), { max: 7.5 });
-		f.text(row.duration, durationShort(s.duration), { max: 7.5 });
-		f.text(row.notes, [s.concentration ? 'Concentration' : '', s.ritual ? 'Ritual' : ''].filter(Boolean).join(', '), { max: 7.5 });
+		const cells = cellsOf(e.spell);
+		const whole = Object.entries(cells).map(([key, value]) => f.text(row[key], value, { max: key === 'name' ? 8 : 7.5, label: null }));
+		if (whole.includes(false)) f.overflow.add('Spells shortened on the sheet', spellLine(e.spell));
+	});
+	left.forEach((e) => {
+		if (e.kind === 'header') return;
+		if (e.kind === 'spell') f.overflow.add('More spells', `${e.spell.level === 0 ? 'Cantrip' : `${ordinal(e.spell.level)} level`} - ${spellLine(e.spell)}`);
 	});
 }

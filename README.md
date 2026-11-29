@@ -8,7 +8,7 @@ It runs entirely in the browser. There is no backend and no database.
 
 - **Guided character creation.** A step-by-step wizard covers edition, basic info, ability scores, race/species, class, spells, background, skills, equipment and finalizing.
 - **Two rulesets.** Build with the 2014 5th Edition rules (the default) or the 2024 revised core rules. The 2024 ruleset is still a work in progress.
-- **Automatic PDF character sheets.** Three fillable sheets are filled in from your character: a "Standard" sheet modelled on the D&D Beyond layout, the classic 2014 sheet and a 2024 sheet. Any sheet can be generated for any character.
+- **Automatic PDF character sheets.** Three sheet templates are filled in from your character: a "Standard" sheet modelled on the D&D Beyond layout, the classic 2014 sheet and a 2024 sheet. Any sheet can be generated for any character.
 - **Interactive character sheet.** A playable sheet with Actions, Spells, Inventory, Features and Notes tabs, a dice roller and roll log, hit points, spell slots, hit dice, item charges, attunement, exhaustion levels (applied to the sheet's numbers while they last) and short and long rests, which ask for confirmation first and list what they give back. The Notes tab keeps a table of saved session notes that can be reopened and edited; they are stored with the character, next to its backstory.
 - **Multiple characters.** A character library holds as many characters as you like, and you can switch between them at any time.
 - **Google Drive sync.** Characters and the custom item library sync across devices using your own Google Drive.
@@ -53,11 +53,13 @@ Everything the app displays is derived from that object rather than stored. [src
 
 ### PDF generation
 
-The Finalize step uses [pdf-lib](https://pdf-lib.js.org/) to fill the fillable PDFs in [src/pages/finalize](src/pages/finalize) in the browser:
+The Finalize step uses [pdf-lib](https://pdf-lib.js.org/) to fill the PDF form templates in [src/pages/finalize](src/pages/finalize) in the browser:
 
-- `fillBeyondSheet.js` fills the five-page standard sheet (main page, features and equipment, background and notes, spells).
+- `fillBeyondSheet.js` builds the standard sheet. It fills the template's main page and spell page, and replaces the template's other pages with two-column pages for features and traits, equipment and background (`columnPages.js`). Those pages, and the added pages, are written in a small subset of Markdown (`pageMarkdown.js`), so tables in features print as tables. Each feature stays in one column. The equipment page always has all the attunement slots, and blank rows to write in.
 - `fillSheet2024.js` fills the 2024 sheet, using the coordinates in `sheet2024Layout.js`.
-- The 2014 sheet is filled directly in `Finalize.js`, with its spell fields mapped in `spellFields2014.js`.
+- `fillSheet2014.js` fills the 2014 sheet, with its spell fields mapped in `spellFields2014.js`.
+
+On the standard and 2014 sheets, nothing is cut off when printed. `sheetText.js` shrinks text only as far as it stays readable. Whatever still doesn't fit a box, cell or table goes on extra pages added after the sheet. Both sheets are flattened after filling, so the PDF can't be edited: some viewers lay form boxes out again and cut off the last lines.
 
 ### Interactive sheet
 

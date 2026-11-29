@@ -2,6 +2,7 @@
 // The data lives in data/2014/classes (features, subclasses) and data/2014/classChoices (choice definitions).
 import classChoices from '../data/2014/classChoices';
 import { disciplines, invocations, maneuvers } from '../data/2014/classLists';
+import { trimOptionTables, trimOptions } from './chosenOptions';
 import { infusions } from '../data/2014/infusions';
 import spellIndex from '../data/2014/spellIndex';
 import { allLanguages } from '../data/languages';
@@ -410,12 +411,40 @@ function choiceSummariesOf(character) {
 }
 
 // Everything the classes have given the character so far, for the sheet's feature list:
-// [{ name, label, description }] with the subclass first, then features by level (repeats merged), then ASI feats.
-// A multiclassed character gets each class's list in turn, the entries marked with their class.
+// [{ name, label, shortLabel, description, printDescription }] with the subclass first, then features by level (repeats merged), then ASI feats.
+// A multiclassed character gets each class's list in turn, the entries marked with their class (also given as className).
+// shortLabel is the label without where the feature comes from ("(feat)", "(Homebrew)", "(Optional)", the class), for lists
+// where that is clutter; numbers such as "(x2)" or "(d12)" stay.
+// printDescription is for the printed sheet: of the options a feature offers, it describes only the ones picked.
 export function getSheetFeatures(character) {
 	const views = getClassViews(character);
 	if (views.length === 1) return sheetFeaturesOf(character);
-	return views.flatMap((view) => sheetFeaturesOf(view).map((f) => ({ ...f, name: `${view.classInfo.className}:${f.name}`, label: `${f.label} (${view.classInfo.className})` })));
+	return views.flatMap((view) => sheetFeaturesOf(view).map((f) => ({ ...f, name: `${view.classInfo.className}:${f.name}`, label: `${f.label} (${view.classInfo.className})`, className: view.classInfo.className })));
+}
+
+// A feature as printed: its description without the options that were not picked, then whatever picked options that leaves
+// undescribed (maneuvers and invocations are listed elsewhere in the rules, and some picks are only a name).
+function printedFeature(entry, character, values) {
+	const picks = (entry.choices || []).filter((def) => !def.spells).map((def) => {
+		const chosen = [].concat(values[def.id] || []).filter(Boolean);
+		const listed = def.kind === 'option' || def.kind === 'multi';
+		return { def, chosen, options: listed ? getChoiceOptions(def, entry, character) : [] };
+	});
+	const own = trimOptions(entry.description, picks.flatMap((p) => p.options.map((o) => o.name)), picks.flatMap((p) => (p.options.length ? p.chosen : [])));
+	const { found } = own;
+	// choices from a set list of names (an ancestor, a land) also pick rows and columns of tables in the other features
+	const text = getActiveChoiceDefs(character).filter((def) => def.kind === 'option' && Array.isArray(def.options)).reduce(
+		(result, def) => trimOptionTables(result, getChoiceOptions(def, entry, character).map((o) => o.name), [].concat(values[def.id] || [])),
+		own.text,
+	);
+	const extras = picks.flatMap(({ def, chosen, options }) => {
+		const missing = chosen.filter((name) => !found.has(String(name).toLowerCase()));
+		if (!missing.length) return [];
+		const described = missing.map((name) => [name, getOptionDescription(def, entry, character, name)]);
+		if (!options.length || described.every(([, detail]) => !detail)) return [`${def.label}: ${missing.join(', ')}`];
+		return [`${def.label}:`, ...described.map(([name, detail]) => (detail ? `• ${name}. ${detail}` : `• ${name}`))];
+	});
+	return { text, extras: extras.join('\n') };
 }
 
 function sheetFeaturesOf(character) {
@@ -424,7 +453,7 @@ function sheetFeaturesOf(character) {
 	const values = getChoiceValues(character);
 	const sub = getSubclass(character);
 	const out = new Map();
-	if (sub) out.set(cls.subclassName, { name: cls.subclassName, label: `${cls.subclassName}: ${sub.name}${sub.homebrew ? ' (Homebrew)' : ''}`, description: `${sub.homebrew ? 'HOMEBREW (not official D&D content). ' : ''}${sub.summary}` });
+	if (sub) out.set(cls.subclassName, { name: cls.subclassName, label: `${cls.subclassName}: ${sub.name}${sub.homebrew ? ' (Homebrew)' : ''}`, shortLabel: `${cls.subclassName}: ${sub.name}`, description: `${sub.homebrew ? 'HOMEBREW (not official D&D content). ' : ''}${sub.summary}`, printDescription: `${sub.homebrew ? 'HOMEBREW (not official D&D content). ' : ''}${sub.summary}` });
 	getLevelEntries(character).forEach((lv) => lv.entries.forEach((e) => {
 		if (e.kind === 'asi' || e.kind === 'subclassPick' || e.enabled === false) return;
 		const picked = (e.choices || []).map((def) => {
@@ -436,12 +465,16 @@ function sheetFeaturesOf(character) {
 		}).filter(Boolean);
 		const prev = out.get(e.name);
 		const description = [picked.join('\n'), e.description].filter(Boolean).join('\n\n');
-		out.set(e.name, { name: e.name, label: e.label, description: prev ? `${prev.description}${picked.length && prev.description !== description ? `\n\n${picked.join('\n')}` : ''}` : description });
+		// a feature gained again keeps its first description, with the new picks added
+		const printed = printedFeature(e, character, values);
+		const added = prev && prev.printDescription.includes(printed.extras) ? '' : printed.extras;
+		const printDescription = [prev ? prev.printDescription : printed.text, added].filter(Boolean).join('\n');
+		out.set(e.name, { name: e.name, label: e.label, shortLabel: e.label.replace(/\s*\(Optional\)$/i, ''), printDescription, description: prev ? `${prev.description}${picked.length && prev.description !== description ? `\n\n${picked.join('\n')}` : ''}` : description });
 	}));
 	const feats = getEditionData(character.edition).feats;
 	getChosenFeats(character).forEach((name) => {
 		const f = feats.find((x) => x.name === name);
-		out.set(`feat:${name}`, { name, label: `${name} (feat)`, description: f ? f.description : '' });
+		out.set(`feat:${name}`, { name, label: `${name} (feat)`, shortLabel: name, description: f ? f.description : '', printDescription: f ? f.description : '' });
 	});
 	return [...out.values()];
 }
