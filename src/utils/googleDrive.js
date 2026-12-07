@@ -1,18 +1,19 @@
-// Google Drive access, done entirely in the browser: Google Identity Services for sign-in and the Drive REST
-// API for files. Same approach as the budget app: the OAuth Client ID is baked in at build time
-// (REACT_APP_GOOGLE_CLIENT_ID in .env), and files live in the hidden per-app folder (drive.appdata scope), so
-// the app can't see or touch anything else in the user's Drive. Nothing is stored on a server.
+// Google Drive access: Google Identity Services for sign-in and the Drive REST API for files. Same approach as
+// the budget app: the OAuth Client ID is baked in at build time (REACT_APP_GOOGLE_CLIENT_ID in .env), and files
+// live in the hidden per-app folder (drive.appdata scope), so the app can't see or touch anything else in the
+// user's Drive. Sign-in uses the code flow: the Worker (worker/auth.mjs) keeps the long-lived refresh token in
+// an HttpOnly cookie and hands out one-hour access tokens, which are only held in memory here. Drive requests
+// go straight from the browser to Google, and nothing is stored on a server.
 //
 // Each character is one file, "<name> (dndBuilder).json". The character's id is kept in the file's
 // appProperties so a rename on one device updates the same file instead of making a copy.
 
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
-const TOKEN_KEY = 'dndBuilder.gdriveToken';
+const OLD_TOKEN_KEY = 'dndBuilder.gdriveToken'; // earlier versions kept the access token in storage
 const API = 'https://www.googleapis.com/drive/v3/files';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 export const FILE_SUFFIX = ' (dndBuilder).json';
-const SILENT_TIMEOUT_MS = 8000;
 
 export const getClientId = () => process.env.REACT_APP_GOOGLE_CLIENT_ID || '';
 
@@ -36,59 +37,95 @@ export function preloadGoogle() {
 	return gisPromise;
 }
 
-// A still-valid access token from earlier (kept across reloads and tabs; Google's tokens last about an hour).
-export function currentToken() {
+try { window.localStorage.removeItem(OLD_TOKEN_KEY); } catch (e) { /* storage unavailable */ }
+
+let cached = null; // { token, exp }
+let refreshing = null;
+let generation = 0; // bumped on sign-in and sign-out, so a slower renewal started earlier can't undo them
+
+async function authRequest(path, body) {
 	try {
-		const t = JSON.parse(window.localStorage.getItem(TOKEN_KEY) || 'null');
-		if (t && t.exp > Date.now() + 60000) return t.token;
-	} catch (e) { /* storage unavailable */ }
-	return null;
+		const res = await fetch(`/api/auth/${path}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XmlHttpRequest' },
+			body: body ? JSON.stringify(body) : undefined,
+		});
+		// Not JSON means something else answered, e.g. a login page in front of the site.
+		return { status: res.status, data: await res.json() };
+	} catch (e) {
+		throw new Error("Couldn't reach the sign-in service. Check your connection, or reload the page.");
+	}
 }
 
+function remember(data) {
+	cached = { token: data.access_token, exp: Date.now() + (Number(data.expires_in) || 3600) * 1000 };
+	return cached.token;
+}
+
+async function renew() {
+	const started = generation;
+	const { status, data } = await authRequest('token');
+	if (started !== generation) return cached?.token ?? null;
+	if (status === 401) return null;
+	if (status !== 200 || !data.access_token) throw new Error(data.error || `Google sign-in error ${status}.`);
+	return remember(data);
+}
+
+// A valid access token, renewed without a popup if needed. null means the user has to sign in; throws if that
+// couldn't be determined (e.g. offline).
+export function getToken() {
+	if (cached && cached.exp > Date.now() + 60000) return Promise.resolve(cached.token);
+	if (!refreshing) {
+		const request = renew().finally(() => { if (refreshing === request) refreshing = null; });
+		refreshing = request;
+	}
+	return refreshing;
+}
+
+// Forget the access token (e.g. Drive rejected it). The next getToken() fetches a new one.
 export function clearToken() {
-	try { window.localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+	cached = null;
 }
 
-// Asks Google for an access token. This opens Google's sign-in window, so it must only be called from a click
-// (the sign-in button in the sync window). Even prompt 'none' can open and flash that window, so the app never
-// tries to renew a sign-in on its own: when the token expires the user signs in again from the button.
-function requestToken(prompt) {
-	return preloadGoogle().then(() => new Promise((resolve, reject) => {
-		if (!getClientId()) { reject(new Error('Google Drive is not set up for this site (no Client ID).')); return; }
-		let done = false;
-		const finish = (fn, value) => { if (!done) { done = true; clearTimeout(timer); fn(value); } };
-		const timer = prompt === 'none' ? setTimeout(() => finish(reject, new AuthError('Google needs you to sign in again.')), SILENT_TIMEOUT_MS) : null;
-		const client = window.google.accounts.oauth2.initTokenClient({
+// Forget this browser's Google sign-in.
+export async function signOut() {
+	generation += 1;
+	refreshing = null;
+	clearToken();
+	const { status, data } = await authRequest('signout');
+	if (status !== 200) throw new Error(data.error || `Google sign-out error ${status}.`);
+}
+
+// Opens Google's sign-in window, so it must only be called from a click (the sign-in button in the sync window).
+export async function signIn() {
+	await preloadGoogle();
+	if (!getClientId()) throw new Error('Google Drive is not set up for this site (no Client ID).');
+	const code = await new Promise((resolve, reject) => {
+		const client = window.google.accounts.oauth2.initCodeClient({
 			client_id: getClientId(),
 			scope: SCOPE,
+			ux_mode: 'popup',
 			callback: (resp) => {
-				if (resp.error) {
-					finish(reject, prompt === 'none'
-						? new AuthError('Google needs you to sign in again.')
-						: new Error(resp.error_description || `Google sign-in failed: ${resp.error}`));
-					return;
-				}
-				try {
-					window.localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: resp.access_token, exp: Date.now() + (Number(resp.expires_in) || 3600) * 1000 }));
-				} catch (e) { /* the token just won't survive a reload */ }
-				finish(resolve, resp.access_token);
+				if (resp.error || !resp.code) reject(new Error(resp.error_description || resp.error || 'Google sign-in failed.'));
+				else resolve(resp.code);
 			},
-			error_callback: (err) => finish(reject, prompt === 'none'
-				? new AuthError('Google needs you to sign in again.')
-				: new Error(
-					err?.type === 'popup_closed' ? 'The Google sign-in window was closed.'
-						: err?.type === 'popup_failed_to_open' ? 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.'
-							: err?.message || 'Google sign-in failed.',
-				)),
+			error_callback: (err) => reject(new Error(
+				err?.type === 'popup_closed' ? 'The Google sign-in window was closed.'
+					: err?.type === 'popup_failed_to_open' ? 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.'
+						: err?.message || 'Google sign-in failed.',
+			)),
 		});
-		client.requestAccessToken({ prompt });
-	}));
+		client.requestCode();
+	});
+	const { status, data } = await authRequest('exchange', { code });
+	if (status !== 200 || !data.access_token) throw new Error(data.error || `Google sign-in error ${status}.`);
+	generation += 1;
+	refreshing = null;
+	return remember(data);
 }
 
-export const signIn = () => requestToken('');
-
 async function api(url, init = {}) {
-	const token = currentToken();
+	const token = await getToken();
 	if (!token) throw new AuthError('Google sign-in expired.');
 	const res = await fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` } });
 	if (res.status === 401) {

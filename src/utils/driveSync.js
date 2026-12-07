@@ -182,14 +182,14 @@ export function createSyncEngine({ library, drive, items, getStorage = () => win
 		getState: () => state,
 		isConnected,
 
-		// Call once when the app starts: reconnect if the user signed in before and the sign-in is still valid. When it has expired
-		// nothing is opened (Google's sign-in window can only come from a click): the sync window offers a "Sign in with Google" button.
+		// Call once when the app starts: reconnect if the user signed in before. The sign-in is renewed without a window. If it
+		// can't be, nothing is opened (Google's sign-in window can only come from a click): the sync window offers a
+		// "Sign in with Google" button.
 		async init() {
 			if (!isConnected()) return set({ status: 'off' });
 			drive.preloadGoogle().catch(() => {});
-			const lastSyncAt = Number(getFlag(LAST_SYNC_KEY)) || undefined;
-			if (drive.currentToken()) { set({ status: 'idle', lastSyncAt }); return engine.syncNow(); }
-			return set({ status: 'needsAuth', lastSyncAt, error: undefined });
+			set({ status: 'idle', lastSyncAt: Number(getFlag(LAST_SYNC_KEY)) || undefined });
+			return engine.syncNow();
 		},
 
 		// From a click: sign in with Google (the only step the user does) and start syncing.
@@ -219,21 +219,21 @@ export function createSyncEngine({ library, drive, items, getStorage = () => win
 			sheetTimer = setTimeout(() => engine.syncIfReady(), sheetDelay);
 		},
 
-		// Sync now if signed in. If the sign-in has expired, just say so: Google's sign-in window is only ever opened by a click on
-		// the sign-in button in the sync window (connect), never by the app on its own.
+		// Sync now if this device is connected. If the sign-in has ended, syncNow just says so: Google's sign-in window is only
+		// ever opened by a click on the sign-in button in the sync window (connect), never by the app on its own.
 		async syncIfReady() {
 			if (!isConnected()) return;
-			if (drive.currentToken()) return engine.syncNow();
-			if (state.status !== 'needsAuth') set({ status: 'needsAuth' });
+			return engine.syncNow();
 		},
 
 		async syncNow() {
 			if (!isConnected()) return set({ status: 'off' });
 			if (running) { rerun = true; return; }
-			if (!drive.currentToken()) return set({ status: 'needsAuth' });
-			running = true;
-			set({ status: 'syncing', error: undefined });
+			running = true; // before the first await, so two passes never run at once
 			try {
+				if (!(await drive.getToken())) return set({ status: 'needsAuth' });
+				if (!isConnected()) return; // stopped while the sign-in was being renewed
+				set({ status: 'syncing', error: undefined });
 				await pass();
 				const lastSyncAt = now();
 				setFlag(LAST_SYNC_KEY, String(lastSyncAt));
@@ -252,8 +252,8 @@ export function createSyncEngine({ library, drive, items, getStorage = () => win
 			clearTimeout(timer);
 			clearTimeout(sheetTimer);
 			setFlag(CONNECTED_KEY, null);
-			drive.clearToken();
 			set({ status: 'off', error: undefined, lastSyncAt: undefined });
+			return drive.signOut().catch((e) => set({ error: e.message }));
 		},
 	};
 

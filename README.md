@@ -2,7 +2,7 @@
 
 A D&D 5e character builder in the spirit of D&D Beyond. It walks you through every step of building a character, fills in several printable PDF character sheets for you, and gives you an interactive character sheet to play with. Characters and custom items are saved in your browser and can sync across devices through Google Drive.
 
-It runs entirely in the browser. There is no backend and no database.
+It runs in the browser, with no database. The only server code is a small Worker that keeps you signed in to Google for the optional Drive sync; character data never passes through it.
 
 ## Features
 
@@ -71,13 +71,13 @@ Each character is stored in its own `localStorage` key, with a small index recor
 
 ### Google Drive sync
 
-Sync runs in the browser using Google Identity Services and the Drive REST API ([src/utils/googleDrive.js](src/utils/googleDrive.js), [src/utils/driveSync.js](src/utils/driveSync.js)).
+Sync runs in the browser using Google Identity Services and the Drive REST API ([src/utils/googleDrive.js](src/utils/googleDrive.js), [src/utils/driveSync.js](src/utils/driveSync.js)). Sign-in is handled by a small Worker ([worker/auth.mjs](worker/auth.mjs)), the same way as the budget app.
 
-- Files are stored in the hidden per-app folder (`drive.appdata` scope). The app cannot see or change anything else in your Drive, and no server is involved.
+- Files are stored in the hidden per-app folder (`drive.appdata` scope). The app cannot see or change anything else in your Drive, and files go straight between the browser and Google.
 - Each character is one file named `<name> (dndBuilder).json`. The custom item library is one more file.
 - Each sync pass compares every character with its Drive file by version. If only one side changed, that change is copied across. If both changed, the newer one wins. New characters are copied across, and deletions are carried over.
 - A character uploads when you reach Finalize, and changes on the interactive sheet upload after a short quiet period. A sync also runs when the app opens, when the Characters list is opened and when you click **Sync now**.
-- Google sign-in tokens last about an hour, so you may need to sign in again from the sync window.
+- You stay signed in across tabs and browser restarts. "Stop syncing on this device" also signs that browser out.
 
 If no Google client ID is configured, the app still works and saves everything on the device. Drive sync is simply shown as not set up.
 
@@ -135,9 +135,23 @@ A client ID is visible to anyone who loads the page, so it is not a secret. It i
 
 For the Cloudflare deployment, set `REACT_APP_GOOGLE_CLIENT_ID` as a build variable in the Worker's settings (Settings, then Build, then Variables and secrets). Create React App reads it at build time, and without it the deployed site shows Drive sync as not set up.
 
+### Staying signed in
+
+The app uses Google's authorization code flow (popup mode). The Worker stores the refresh token in an encrypted, `HttpOnly`, `SameSite=Strict` cookie and gives the page one-hour access tokens, held in memory only. It needs these runtime secrets:
+
+| Name | Value |
+| --- | --- |
+| `GOOGLE_CLIENT_ID` | Same value as `REACT_APP_GOOGLE_CLIENT_ID` |
+| `GOOGLE_CLIENT_SECRET` | The OAuth client's secret |
+| `COOKIE_SECRET` | Random string, 32+ characters. Changing it signs every browser out. |
+
+On Cloudflare, add them under the Worker's **Settings, Variables and Secrets** as type **Secret**. This is separate from the build variables. Locally, add `GOOGLE_CLIENT_SECRET` and `COOKIE_SECRET` to `.env` (the client ID is taken from `REACT_APP_GOOGLE_CLIENT_ID`) and restart the dev server. Never give a secret a `REACT_APP_` prefix: that would put it in the page.
+
+In Google Cloud Console, set the consent screen's publishing status to **In production**: in "Testing", refresh tokens for Drive access expire after 7 days. The dev server serves the sign-in endpoints through [src/setupProxy.js](src/setupProxy.js); the Worker's tests run with `npm run test:worker`.
+
 ### Deployment
 
-`npm run build` writes the site to `build/`. The Worker defined in [wrangler.jsonc](wrangler.jsonc) serves that folder as a single-page app. Access control is configured in the Cloudflare dashboard (Cloudflare Access), not in this repository.
+`npm run build` writes the site to `build/`. The Worker defined in [wrangler.jsonc](wrangler.jsonc) serves that folder as a single-page app and answers the sign-in requests under `/api/auth/`. Access control is configured in the Cloudflare dashboard (Cloudflare Access), not in this repository.
 
 ## Project layout
 

@@ -36,8 +36,8 @@ function GoogleDataNote() {
 					<li>This app asks Google for one permission: access to its own hidden app-data folder in your Drive (the <code>drive.appdata</code> scope). It cannot see, open or change any other file in your Drive.</li>
 					<li>It never asks for your name, email address or contacts.</li>
 					<li>What is stored there: one file per character and one file for your custom items. You won&apos;t see them in Drive&apos;s file list.</li>
-					<li>Your characters are only ever sent between this browser and your Google Drive. The app has no server of its own that receives them.</li>
-					<li>This browser keeps Google&apos;s temporary access token (it lasts about an hour). &quot;Stop syncing on this device&quot; removes it from this browser; it does not remove anything from Drive or change what Google has allowed.</li>
+					<li>Your characters are only ever sent between this browser and your Google Drive. No server of the app&apos;s own receives them.</li>
+					<li>To keep you signed in, this browser holds Google&apos;s long-lasting sign-in in an encrypted cookie that page scripts can&apos;t read. The site&apos;s sign-in service uses it to get temporary access tokens; your characters never pass through that service. &quot;Stop syncing on this device&quot; removes the sign-in from this browser; it does not remove anything from Drive or change what Google has allowed.</li>
 					<li>To withdraw the permission, go to your Google Account &rarr; Security &rarr; Your connections to third-party apps and services. To delete the stored files, go to Google Drive &rarr; Settings &rarr; Manage apps and choose &quot;Delete hidden app data&quot;.</li>
 				</Box>
 			</Collapse>
@@ -89,7 +89,7 @@ function SyncPanel({ sync, configured }) {
 			</Typography>
 			<Typography variant="body2" color="text.secondary" sx={{ marginTop: 0.5 }}>
 				{sync.status === 'needsAuth'
-					? 'Google needs you to sign in again (this happens about once an hour on some browsers). Your characters are saved on this device and will upload as soon as you do.'
+					? 'Google needs you to sign in again. Your characters are saved on this device and will upload as soon as you do.'
 					: `Last synced ${timeAgo(sync.lastSyncAt)}. A character uploads when you reach the Finalize step, and again if you change it and finalize again. Changes on the interactive sheet upload 20 seconds after your last change.`}
 			</Typography>
 			{/* the main button sits where "Sign in with Google" sits when signed out: under the text */}
