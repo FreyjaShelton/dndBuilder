@@ -10,9 +10,12 @@ import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import CloudOffOutlinedIcon from '@mui/icons-material/CloudOffOutlined';
+import DownloadIcon from '@mui/icons-material/Download';
+import UploadIcon from '@mui/icons-material/Upload';
 import { useCharacter } from '../context/CharacterContext';
 import { getClientId, preloadGoogle } from '../utils/googleDrive';
-import { syncEngine, useLibrary, useSyncState } from '../utils/cloud';
+import { library, syncEngine, useLibrary, useSyncState } from '../utils/cloud';
+import { characterFileData, characterFileName, parseCharacterFile } from '../utils/characterFile';
 
 export function timeAgo(ts) {
 	if (!ts) return 'never';
@@ -125,12 +128,13 @@ function SyncPanel({ sync, configured }) {
 				}
 
 // The Characters button: shows whether Google Drive is connected and opens the list of characters, which can be
-// opened, deleted or started fresh, along with the Google sign-in.
+// opened, deleted, started fresh, imported from a file or exported to one, along with the Google sign-in.
 export default function CharacterLibrary({ compact = false }) {
 	const [open, setOpen] = React.useState(false);
 	const sync = useSyncState();
 	const { characters, activeId } = useLibrary();
-	const { openCharacter, newCharacter, deleteCharacter } = useCharacter();
+	const { openCharacter, newCharacter, deleteCharacter, importCharacter } = useCharacter();
+	const fileInput = React.useRef(null);
 	const configured = !!getClientId();
 	const connected = syncEngine.isConnected();
 
@@ -152,6 +156,31 @@ export default function CharacterLibrary({ compact = false }) {
 	const remove = (c) => {
 		const where = connected ? ' It will also be deleted from your Google Drive.' : '';
 		if (window.confirm(`Delete "${c.name}"?${where} This can't be undone.`)) deleteCharacter(c.id);
+	};
+
+	// one character from the list, with its interactive sheet state
+	const exportCharacter = (id) => {
+		const record = library.getRecord(id);
+		if (!record?.character) return;
+		const data = characterFileData(record);
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+		a.download = characterFileName(data.character);
+		a.click();
+		URL.revokeObjectURL(a.href);
+	};
+	// the file becomes a new character, which is then opened
+	const importFile = (file) => {
+		const reader = new FileReader();
+		reader.onload = () => {
+			try {
+				importCharacter(parseCharacterFile(reader.result));
+				setOpen(false);
+			} catch (e) {
+				window.alert('That file is not a saved dndBuilder character.');
+			}
+		};
+		reader.readAsText(file);
 	};
 
 	const statusOf = (c) => {
@@ -194,10 +223,17 @@ export default function CharacterLibrary({ compact = false }) {
 									key={c.id}
 									disablePadding
 									secondaryAction={(
-										<Tooltip title="Delete">
-											<IconButton edge="end" aria-label={`Delete ${c.name}`} onClick={() => remove(c)}><DeleteOutlineIcon /></IconButton>
-										</Tooltip>
+										<>
+											<Tooltip title="Export to a file">
+												<IconButton aria-label={`Export ${c.name}`} onClick={() => exportCharacter(c.id)}><DownloadIcon /></IconButton>
+											</Tooltip>
+											<Tooltip title="Delete">
+												<IconButton edge="end" aria-label={`Delete ${c.name}`} onClick={() => remove(c)}><DeleteOutlineIcon /></IconButton>
+											</Tooltip>
+										</>
 									)}
+									// room for both buttons, so a long name never runs under them
+									sx={{ '& > .MuiListItemButton-root': { paddingRight: '96px' } }}
 								>
 									<ListItemButton onClick={() => pick(c.id)} selected={c.id === activeId}>
 										<ListItemText
@@ -216,7 +252,17 @@ export default function CharacterLibrary({ compact = false }) {
 					)}
 				</DialogContent>
 				<DialogActions sx={{ justifyContent: 'space-between' }}>
-					<Button startIcon={<AddIcon />} onClick={start}>New character</Button>
+					<Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+						<Button startIcon={<AddIcon />} onClick={start}>New character</Button>
+						<Button startIcon={<UploadIcon />} onClick={() => fileInput.current?.click()}>Import</Button>
+						<input
+							ref={fileInput}
+							type="file"
+							accept="application/json,.json"
+							hidden
+							onChange={(e) => { if (e.target.files[0]) importFile(e.target.files[0]); e.target.value = ''; }}
+						/>
+					</Box>
 					<Button onClick={() => setOpen(false)}>Close</Button>
 				</DialogActions>
 			</Dialog>

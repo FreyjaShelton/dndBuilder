@@ -2,7 +2,7 @@
 
 A D&D 5e character builder in the spirit of D&D Beyond. It walks you through every step of building a character, fills in several printable PDF character sheets for you, and gives you an interactive character sheet to play with. Characters and custom items are saved in your browser and can sync across devices through Google Drive.
 
-It runs in the browser, with no database. The only server code is a small Worker that keeps you signed in to Google for the optional Drive sync; character data never passes through it.
+It runs in the browser, with no database. The only server code is a small Worker that keeps you signed in to Google for the optional Drive sync and emails bug reports; character data never passes through it.
 
 ## Features
 
@@ -10,9 +10,10 @@ It runs in the browser, with no database. The only server code is a small Worker
 - **Two rulesets.** Build with the 2014 5th Edition rules (the default) or the 2024 revised core rules. The 2024 ruleset is still a work in progress.
 - **Automatic PDF character sheets.** Three sheet templates are filled in from your character: a "Standard" sheet modelled on the D&D Beyond layout, the classic 2014 sheet and a 2024 sheet. Any sheet can be generated for any character.
 - **Interactive character sheet.** A playable sheet with Actions, Spells, Inventory, Features and Notes tabs, a dice roller and roll log, hit points, spell slots, hit dice, item charges, attunement, exhaustion levels (applied to the sheet's numbers while they last) and short and long rests, which ask for confirmation first and list what they give back. The Notes tab keeps a table of saved session notes that can be reopened and edited; they are stored with the character, next to its backstory.
+- **Bug reports.** "Report a bug" in the footer opens a form that emails the report to the site's owner.
 - **Multiple characters.** A character library holds as many characters as you like, and you can switch between them at any time.
 - **Google Drive sync.** Characters and the custom item library sync across devices using your own Google Drive.
-- **JSON import and export.** Back up a character, including its in-play state, to a `.json` file and load it again later. Custom items can also be shared one at a time as `.item.json` files.
+- **JSON import and export.** Back up a character, including its in-play state, to a `.json` file and load it again later, from the Characters window. Custom items can also be shared one at a time as `.item.json` files.
 - **Custom items (2014).** Create your own weapons, armor and magic items, with ready-made presets to start from.
 
 ## The creation steps
@@ -149,9 +150,23 @@ On Cloudflare, add them under the Worker's **Settings, Variables and Secrets** a
 
 In Google Cloud Console, set the consent screen's publishing status to **In production**: in "Testing", refresh tokens for Drive access expire after 7 days. The dev server serves the sign-in endpoints through [src/setupProxy.js](src/setupProxy.js); the Worker's tests run with `npm run test:worker`.
 
+### Bug report email
+
+The footer's form posts to `/api/contact`, and the Worker ([worker/contact.mjs](worker/contact.mjs)) emails it through [Resend](https://resend.com). It needs these Worker secrets:
+
+| Name | Value |
+| --- | --- |
+| `RESEND_API_KEY` | An API key from the Resend account |
+| `CONTACT_TO` | Where reports go |
+| `CONTACT_FROM` | Optional: a sender on a domain verified with Resend |
+
+Without `CONTACT_FROM`, reports are sent from Resend's `onboarding@resend.dev`, which Resend offers for testing and which only delivers to the email address on the Resend account. So `CONTACT_TO` must be that address.
+
+The dev server really sends only when `.env` has `RESEND_API_KEY` and `CONTACT_TO`. Otherwise it prints the report in its output.
+
 ### Deployment
 
-`npm run build` writes the site to `build/`. The Worker defined in [wrangler.jsonc](wrangler.jsonc) serves that folder as a single-page app and answers the sign-in requests under `/api/auth/`. Access control is configured in the Cloudflare dashboard (Cloudflare Access), not in this repository.
+`npm run build` writes the site to `build/`. The Worker defined in [wrangler.jsonc](wrangler.jsonc) serves that folder as a single-page app and answers the requests under `/api/` (sign-in and bug reports). Access control is configured in the Cloudflare dashboard (Cloudflare Access), not in this repository.
 
 ## Project layout
 

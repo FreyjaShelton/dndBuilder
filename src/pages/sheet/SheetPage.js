@@ -1,8 +1,6 @@
 import * as React from 'react';
 import { Box, Button, Container, Tab, Tabs, Typography, useMediaQuery, useTheme } from '@mui/material';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import DownloadIcon from '@mui/icons-material/Download';
-import UploadIcon from '@mui/icons-material/Upload';
 import { useCharacter } from '../../context/CharacterContext';
 import { rollD20, rollExpression, describeD20 } from './dice';
 import { defaultPlay, loadSaved, persist } from './storage';
@@ -35,7 +33,7 @@ import useSpellDetails from '../../utils/useSpellDetails';
 const TABS = ['Actions', 'Spells', 'Inventory', 'Features', 'Notes'];
 
 export default function SheetPage() {
-	const { character, characterId, playRevision, importCharacter, syncFromSheet, updateInfo } = useCharacter();
+	const { character, characterId, playRevision, syncFromSheet, updateInfo } = useCharacter();
 	const [play, setPlayState] = React.useState(null);
 	// which character (and revision of it) `play` belongs to, so a stale play state is never saved onto another character
 	const [playKey, setPlayKey] = React.useState(null);
@@ -47,7 +45,6 @@ export default function SheetPage() {
 	const isMobile = useMediaQuery(useTheme().breakpoints.down('md'));
 	const tabNames = isMobile ? ['Stats', ...TABS] : TABS;
 	const activeTab = tabName && tabNames.includes(tabName) ? tabName : tabNames[0];
-	const fileInput = React.useRef(null);
 	const built = !!character.classInfo.className;
 	const currentKey = `${characterId}:${playRevision}`;
 
@@ -389,28 +386,6 @@ export default function SheetPage() {
 		}
 	};
 
-	const exportJson = () => {
-		const blob = new Blob([JSON.stringify({ character, play }, null, 2)], { type: 'application/json' });
-		const a = document.createElement('a');
-		a.href = URL.createObjectURL(blob);
-		a.download = `${(character.info.name || 'character').replace(/\s+/g, '-')}.json`;
-		a.click();
-		URL.revokeObjectURL(a.href);
-	};
-	const importJson = (file) => {
-		const reader = new FileReader();
-		reader.onload = () => {
-			try {
-				const data = JSON.parse(reader.result);
-				if (!data.character?.classInfo) throw new Error('not a character file');
-				importCharacter(data);
-			} catch (e) {
-				window.alert('That file is not a saved dndBuilder character.');
-			}
-		};
-		reader.readAsText(file);
-	};
-
 	return (
 		<Box sx={{ minHeight: '100vh', paddingBottom: 16 }}>
 			<Container maxWidth="lg" sx={{ paddingTop: 2 }}>
@@ -418,15 +393,6 @@ export default function SheetPage() {
 					<Button startIcon={<ArrowBackIcon />} href="#/finalize">Back to builder</Button>
 					<Box sx={{ flex: 1 }} />
 					<CharacterLibrary />
-					<Button startIcon={<DownloadIcon />} onClick={exportJson}>Export</Button>
-					<Button startIcon={<UploadIcon />} onClick={() => fileInput.current?.click()}>Import</Button>
-					<input
-						ref={fileInput}
-						type="file"
-						accept="application/json,.json"
-						hidden
-						onChange={(e) => { if (e.target.files[0]) importJson(e.target.files[0]); e.target.value = ''; }}
-					/>
 				</Box>
 
 				<HeaderPanel character={character} d={d} play={play} setPlay={setPlay} hp={hp} onRoll={roll} onRest={askRest} onExhaustion={setExhaustion} />

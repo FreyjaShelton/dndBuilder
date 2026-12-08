@@ -20,7 +20,7 @@
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
-    "test:worker": "node --test worker/auth.test.mjs",
+    "test:worker": "node --test worker/auth.test.mjs worker/contact.test.mjs",
     "eject": "react-scripts eject"
   },
   "eslintConfig": {

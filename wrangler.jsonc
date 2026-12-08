@@ -5,9 +5,8 @@
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "dnd-builder",
 	"compatibility_date": "2025-01-01",
-	// Google sign-in endpoints (see worker/auth.mjs). Needs the secrets listed in the README.
-	"main": "worker/index.mjs",
-	"assets": {
+	// Google sign-in endpoints (worker/auth.mjs) and the bug report form (worker/contact.mjs). Needs the secrets listed in the README.
+	"main": "worker/index.mjs",	"assets": {
 		"directory": "./build",
 		"not_found_handling": "single-page-application",
 		"run_worker_first": ["/api/*"]

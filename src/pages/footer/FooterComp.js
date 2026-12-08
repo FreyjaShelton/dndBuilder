@@ -3,8 +3,14 @@ import linkedinLogoWhite from './In-White-72.png'
 import profilePic from './profilePic.png'
 import Typography from '@mui/material/Typography';
 import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
+import Collapse from '@mui/material/Collapse';
+import BugReportIcon from '@mui/icons-material/BugReport';
+import { useState } from 'react';
+import BugReportForm from './BugReportForm';
 
 export default function FooterComp() {
+	const [reporting, setReporting] = useState(false);
 	return (
 		<footer>
 			<br />
@@ -14,7 +20,14 @@ export default function FooterComp() {
 				alignItems: "center",
 				paddingBottom: 0,
 			}}>
-				<Box sx={{ textAlign: "center" }}>
+				<Button size="small" color="inherit" startIcon={<BugReportIcon />} onClick={() => setReporting((r) => !r)} aria-expanded={reporting}>
+					Report a bug
+				</Button>
+				{/* stays mounted when closed, so a half-written report isn't lost */}
+				<Collapse in={reporting} sx={{ width: '100%', maxWidth: 480, paddingX: 2, boxSizing: 'border-box' }}>
+					<Box sx={{ paddingY: 1.5 }}><BugReportForm /></Box>
+				</Collapse>
+				<Box sx={{ textAlign: "center", marginTop: 1.5 }}>
 					<a
 						href="https://freyjashelton.github.io/"
 						style={{ marginRight: '16px' }}
